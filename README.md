@@ -203,7 +203,7 @@ Bei einem privaten Repository wird dieser Job übersprungen.
 ## Herkunft und Rechte
 
 Die Idee, das Fiji-Makro und die fachlichen Anforderungen kommen von meiner
-Schwester. Das Projekt wird unter ihrem GitHub-Konto **Meralchen** veröffentlicht.
+Schwester. Das Projekt wird unter dem GitHub-Konto **Meralchen** veröffentlicht.
 Es wird nicht unter einem Bot- oder Agenten-Konto veröffentlicht.
 
 Der Code steht unter der [MIT-Lizenz](LICENSE). Das ursprüngliche Makro bleibt
