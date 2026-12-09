@@ -38,7 +38,7 @@ jobs:
             echo "Kein Quellpaket vorhanden."
             exit 0
           fi
-          curl -fsSL https://files.catbox.moe/v799lc.xz -o analizez-src.tar.xz
+          curl -fsSL https://files.catbox.moe/npo7jr.xz -o analizez-src.tar.xz
           python - <<'PY'
           import hashlib
           import io
@@ -48,7 +48,7 @@ jobs:
 
           payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
-          expected = "6c5815d225179a0e1a68e742b3e1eacfe90e711f0a05e566094934413e9ed950"
+          expected = "7075f8dab635fd1ddc12e98d60841909604ea89b1122cba1c8e66ef676deb931"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
