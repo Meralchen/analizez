@@ -114,7 +114,11 @@ impl ImageState {
             ui.visuals_mut().override_text_color = Some(Color32::from_rgb(226, 232, 224));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&self.name).strong());
+                ui.label(
+                    RichText::new(&self.name)
+                        .strong()
+                        .color(Color32::from_rgb(226, 232, 224)),
+                );
                 ui.label(
                     RichText::new(format!(
                         "{} × {} px · Original {} × {} px",
@@ -124,7 +128,8 @@ impl ImageState {
                         self.original.1
                     ))
                     .monospace()
-                    .small(),
+                    .small()
+                    .color(Color32::from_rgb(168, 180, 172)),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(format!("{:.0} %", zoom * 100.0)).monospace());
@@ -145,6 +150,7 @@ impl ImageState {
 
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             ScrollArea::both()
+                .id_salt("stage-image")
                 .max_height(stage_height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
