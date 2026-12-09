@@ -34,7 +34,11 @@ jobs:
       - name: Quellstand übernehmen
         shell: bash
         run: |
-          curl -fsSL https://files.catbox.moe/erp2mg.xz -o analizez-src.tar.xz
+          if [ ! -f native-update.marker ]; then
+            echo "Kein Quellpaket vorhanden."
+            exit 0
+          fi
+          curl -fsSL https://files.catbox.moe/v799lc.xz -o analizez-src.tar.xz
           python - <<'PY'
           import hashlib
           import io
@@ -44,12 +48,13 @@ jobs:
 
           payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
-          expected = "9d79f781ee17891d89c13415469e6fd23e96b2ae7d18b1c57af3f52385116c48"
+          expected = "6c5815d225179a0e1a68e742b3e1eacfe90e711f0a05e566094934413e9ed950"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
               archive.extractall(".", filter="data")
           pathlib.Path("analizez-src.tar.xz").unlink()
+          pathlib.Path("native-update.marker").unlink()
           subprocess.run(["git", "add", "-A"], check=True)
           PY
 
