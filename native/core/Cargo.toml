@@ -1,0 +1,14 @@
+[package]
+name = "analizez-core"
+version = "0.1.0"
+edition = "2021"
+description = "Image analysis for analizez"
+license = "MIT"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+kamadak-exif = "0.6"
+png = "0.17"
+rand = "0.8"

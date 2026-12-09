@@ -1,0 +1,988 @@
+//! Round-object detection and measurement.
+//!
+//! This is a Rust port of `web/js/analyze.js`. All sizes are in pixels of the
+//! analysed image.
+
+use image::RgbaImage;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Luma,
+    Red,
+    Green,
+    Blue,
+}
+
+impl Default for Channel {
+    fn default() -> Self {
+        Self::Luma
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Polarity {
+    Auto,
+    Dark,
+    Bright,
+}
+
+impl Default for Polarity {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Params {
+    pub polarity: Polarity,
+    pub threshold_offset: i32,
+    pub min_d: f32,
+    pub max_d: f32,
+    pub min_round: f32,
+    pub min_solidity: f32,
+    pub split: bool,
+    pub flatten: bool,
+    pub exclude_border: bool,
+    pub channel: Channel,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Self {
+            polarity: Polarity::Auto,
+            threshold_offset: 0,
+            min_d: 4.0,
+            max_d: 100_000.0,
+            min_round: 0.55,
+            min_solidity: 0.78,
+            split: true,
+            flatten: true,
+            exclude_border: true,
+            channel: Channel::Luma,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Blob {
+    pub id: usize,
+    pub cx: f32,
+    pub cy: f32,
+    pub area: f32,
+    pub d_eq: f32,
+    pub roundness: f32,
+    pub solidity: f32,
+    pub border: bool,
+    pub estimated: bool,
+    pub group: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Counts {
+    pub too_small: usize,
+    pub too_big: usize,
+    pub not_round: usize,
+    pub border: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct AnalysisResult {
+    pub width: u32,
+    pub height: u32,
+    pub blobs: Vec<Blob>,
+    pub mask: Vec<u8>,
+    pub threshold: f32,
+    pub polarity: Polarity,
+    pub split_count: usize,
+    pub counts: Counts,
+}
+
+#[derive(Clone, Debug)]
+struct Component {
+    id: i32,
+    area: u32,
+    sum_x: f64,
+    sum_y: f64,
+    min_x: usize,
+    min_y: usize,
+    max_x: usize,
+    max_y: usize,
+    border: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Shape {
+    id: i32,
+    area: f32,
+    cx: f32,
+    cy: f32,
+    min_x: usize,
+    min_y: usize,
+    max_x: usize,
+    max_y: usize,
+    bw: f32,
+    bh: f32,
+    border: bool,
+    roundness: f32,
+    solidity: f32,
+    d_eq: f32,
+    estimated: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Peak {
+    x: f32,
+    y: f32,
+    d: f32,
+}
+
+pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, String> {
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return Err("Das Bild ist leer.".to_string());
+    }
+
+    let w = width as usize;
+    let h = height as usize;
+    let n = w * h;
+    let raw = image.as_raw();
+
+    let mut gray = Vec::with_capacity(n);
+    for i in 0..n {
+        let p = i * 4;
+        let r = raw[p] as f32;
+        let g = raw[p + 1] as f32;
+        let b = raw[p + 2] as f32;
+        gray.push(match params.channel {
+            Channel::Luma => 0.299 * r + 0.587 * g + 0.114 * b,
+            Channel::Red => r,
+            Channel::Green => g,
+            Channel::Blue => b,
+        });
+    }
+
+    let mut field = gray;
+    if params.flatten {
+        let radius = 5usize.max((w.min(h) as f64 / 10.0).round() as usize);
+        let background = box_blur(&field, w, h, radius);
+        let mut mean = 0.0f64;
+        for value in &field {
+            mean += *value as f64;
+        }
+        mean /= n as f64;
+        let mean = mean as f32;
+        for i in 0..n {
+            field[i] = field[i] - background[i] + mean;
+        }
+    }
+
+    let mut hist = [0u32; 256];
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    for value in &field {
+        if *value < min {
+            min = *value;
+        }
+        if *value > max {
+            max = *value;
+        }
+        let bin = if *value <= 0.0 {
+            0
+        } else if *value >= 255.0 {
+            255
+        } else {
+            *value as usize
+        };
+        hist[bin] += 1;
+    }
+
+    if max - min < 5.0 {
+        return Err(
+            "Zu wenig Kontrast. Bitte ein anderes Bild oder eine andere Schwelle probieren."
+                .to_string(),
+        );
+    }
+
+    let threshold = otsu(&hist, n);
+    let mut dark_pixels = 0u64;
+    for i in 0..=threshold.max(0) as usize {
+        dark_pixels += hist[i] as u64;
+    }
+
+    let polarity = match params.polarity {
+        Polarity::Auto => {
+            if (dark_pixels as f32) <= n as f32 / 2.0 {
+                Polarity::Dark
+            } else {
+                Polarity::Bright
+            }
+        }
+        other => other,
+    };
+
+    let offset = params.threshold_offset as f32;
+    let mut mask = vec![0u8; n];
+    if polarity == Polarity::Dark {
+        let limit = threshold as f32 + 1.0 + offset;
+        for i in 0..n {
+            if field[i] < limit {
+                mask[i] = 1;
+            }
+        }
+    } else {
+        let limit = threshold as f32 - offset;
+        for i in 0..n {
+            if field[i] > limit {
+                mask[i] = 1;
+            }
+        }
+    }
+
+    fill_holes(&mut mask, w, h);
+
+    let mut labels = vec![0i32; n];
+    let mut components: Vec<Component> = Vec::new();
+    let mut stack: Vec<usize> = Vec::with_capacity(n);
+
+    for i in 0..n {
+        if mask[i] == 0 || labels[i] != 0 {
+            continue;
+        }
+
+        let id = components.len() as i32 + 1;
+        stack.clear();
+        stack.push(i);
+        labels[i] = id;
+
+        let mut area = 0u32;
+        let mut sum_x = 0f64;
+        let mut sum_y = 0f64;
+        let mut min_x = w;
+        let mut min_y = h;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        let mut border = false;
+
+        while let Some(p) = stack.pop() {
+            let x = p % w;
+            let y = p / w;
+            area += 1;
+            sum_x += x as f64;
+            sum_y += y as f64;
+            if x < min_x {
+                min_x = x;
+            }
+            if x > max_x {
+                max_x = x;
+            }
+            if y < min_y {
+                min_y = y;
+            }
+            if y > max_y {
+                max_y = y;
+            }
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                border = true;
+            }
+
+            for dy in -1i32..=1 {
+                let yy = y as i32 + dy;
+                if yy < 0 || yy >= h as i32 {
+                    continue;
+                }
+                let row = yy as usize * w;
+                for dx in -1i32..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let xx = x as i32 + dx;
+                    if xx < 0 || xx >= w as i32 {
+                        continue;
+                    }
+                    let q = row + xx as usize;
+                    if mask[q] != 0 && labels[q] == 0 {
+                        labels[q] = id;
+                        stack.push(q);
+                    }
+                }
+            }
+        }
+
+        components.push(Component {
+            id,
+            area,
+            sum_x,
+            sum_y,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            border,
+        });
+    }
+
+    let mut measured: Vec<Shape> = Vec::new();
+    for comp in &components {
+        if comp.area < 4 {
+            continue;
+        }
+        if comp.area as f64 > n as f64 * 0.55 {
+            continue;
+        }
+        measured.push(measure_global(&labels, w, h, comp));
+    }
+
+    let mut areas: Vec<f32> = measured.iter().map(|shape| shape.area).collect();
+    let median_area = median(&mut areas);
+
+    let mut pieces: Vec<Shape> = Vec::new();
+    let mut split_count = 0usize;
+    for shape in measured {
+        let should_try = params.split
+            && shape.area >= 12.0
+            && shape.bw >= 5.0
+            && shape.bh >= 5.0
+            && (shape.area > median_area * 1.9 || shape.roundness < 0.78);
+        if should_try {
+            if let Some(parts) = split_component(&labels, w, h, &shape) {
+                if parts.len() >= 2 {
+                    pieces.extend(parts);
+                    split_count += 1;
+                    continue;
+                }
+            }
+        }
+        pieces.push(shape);
+    }
+
+    let min_d = if params.min_d > 0.0 { params.min_d } else { 0.0 };
+    let max_d = if params.max_d.is_finite() && params.max_d > 0.0 {
+        params.max_d
+    } else {
+        f32::INFINITY
+    };
+    let min_round = params.min_round;
+    let min_solidity = params.min_solidity;
+
+    let mut blobs = Vec::new();
+    let mut counts = Counts::default();
+    for piece in pieces {
+        if piece.d_eq < min_d {
+            counts.too_small += 1;
+            continue;
+        }
+        if piece.d_eq > max_d {
+            counts.too_big += 1;
+            continue;
+        }
+        if !piece.estimated && (piece.roundness < min_round || piece.solidity < min_solidity) {
+            counts.not_round += 1;
+            continue;
+        }
+        if params.exclude_border && piece.border {
+            counts.border += 1;
+            continue;
+        }
+        blobs.push(Blob {
+            id: blobs.len() + 1,
+            cx: piece.cx,
+            cy: piece.cy,
+            area: piece.area,
+            d_eq: piece.d_eq,
+            roundness: piece.roundness,
+            solidity: piece.solidity,
+            border: piece.border,
+            estimated: piece.estimated,
+            group: 0,
+        });
+    }
+
+    Ok(AnalysisResult {
+        width,
+        height,
+        blobs,
+        mask,
+        threshold: threshold as f32,
+        polarity,
+        split_count,
+        counts,
+    })
+}
+
+fn measure_global(labels: &[i32], w: usize, h: usize, comp: &Component) -> Shape {
+    let mut points: Vec<(i32, i32)> = Vec::new();
+
+    for y in comp.min_y..=comp.max_y {
+        let row = y * w;
+        for x in comp.min_x..=comp.max_x {
+            let p = row + x;
+            if labels[p] != comp.id {
+                continue;
+            }
+            let edge = x == 0
+                || (x > 0 && labels[p - 1] != comp.id)
+                || x + 1 == w
+                || (x + 1 < w && labels[p + 1] != comp.id)
+                || y == 0
+                || (y > 0 && labels[p - w] != comp.id)
+                || y + 1 == h
+                || (y + 1 < h && labels[p + w] != comp.id);
+            if edge && points.len() < 6000 {
+                points.push((x as i32, y as i32));
+            }
+        }
+    }
+
+    let cx = (comp.sum_x / comp.area as f64) as f32;
+    let cy = (comp.sum_y / comp.area as f64) as f32;
+    let area = comp.area as f32;
+
+    let mut max_r2 = 0f32;
+    for (x, y) in &points {
+        let dx = *x as f32 - cx;
+        let dy = *y as f32 - cy;
+        let r2 = dx * dx + dy * dy;
+        if r2 > max_r2 {
+            max_r2 = r2;
+        }
+    }
+    let feret = (2.0 * max_r2.sqrt()).max(1.0);
+    let roundness = ((4.0 * area) / (std::f32::consts::PI * feret * feret)).clamp(0.0, 1.0);
+
+    let hull_area = convex_hull_area(&points);
+    let hull = area.max(hull_area);
+    let solidity = if hull > 0.0 {
+        (area / hull).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    Shape {
+        id: comp.id,
+        area,
+        cx,
+        cy,
+        min_x: comp.min_x,
+        min_y: comp.min_y,
+        max_x: comp.max_x,
+        max_y: comp.max_y,
+        bw: (comp.max_x - comp.min_x + 1) as f32,
+        bh: (comp.max_y - comp.min_y + 1) as f32,
+        border: comp.border,
+        roundness,
+        solidity,
+        d_eq: 2.0 * (area / std::f32::consts::PI).sqrt(),
+        estimated: false,
+    }
+}
+
+fn split_component(labels: &[i32], w: usize, _h: usize, shape: &Shape) -> Option<Vec<Shape>> {
+    let min_x = shape.min_x;
+    let min_y = shape.min_y;
+    let bw = (shape.max_x - shape.min_x + 1) as usize;
+    let bh = (shape.max_y - shape.min_y + 1) as usize;
+    if bw * bh > 2_500_000 {
+        return None;
+    }
+    let size = bw * bh;
+
+    let mut local = vec![0u8; size];
+    for y in 0..bh {
+        let src_row = (min_y + y) * w + min_x;
+        let dst_row = y * bw;
+        for x in 0..bw {
+            if labels[src_row + x] == shape.id {
+                local[dst_row + x] = 1;
+            }
+        }
+    }
+
+    const INF: f32 = 1.0e9;
+    let mut dist = vec![0f32; size];
+    for i in 0..size {
+        dist[i] = if local[i] != 0 { INF } else { 0.0 };
+    }
+
+    let d1 = 1.0f32;
+    let d2 = std::f32::consts::SQRT_2;
+
+    for y in 0..bh {
+        for x in 0..bw {
+            let i = y * bw + x;
+            if local[i] == 0 {
+                continue;
+            }
+            let mut d = dist[i];
+            if x > 0 {
+                d = d.min(dist[i - 1] + d1);
+            }
+            if y > 0 {
+                d = d.min(dist[i - bw] + d1);
+                if x > 0 {
+                    d = d.min(dist[i - bw - 1] + d2);
+                }
+                if x + 1 < bw {
+                    d = d.min(dist[i - bw + 1] + d2);
+                }
+            }
+            dist[i] = d;
+        }
+    }
+
+    for y in (0..bh).rev() {
+        for x in (0..bw).rev() {
+            let i = y * bw + x;
+            if local[i] == 0 {
+                continue;
+            }
+            let mut d = dist[i];
+            if x + 1 < bw {
+                d = d.min(dist[i + 1] + d1);
+            }
+            if y + 1 < bh {
+                d = d.min(dist[i + bw] + d1);
+                if x + 1 < bw {
+                    d = d.min(dist[i + bw + 1] + d2);
+                }
+                if x > 0 {
+                    d = d.min(dist[i + bw - 1] + d2);
+                }
+            }
+            dist[i] = d;
+        }
+    }
+
+    let max_dist = dist.iter().copied().fold(0.0f32, f32::max);
+    if max_dist < 3.0 {
+        return None;
+    }
+
+    let min_peak = 2.2f32.max(max_dist * 0.2);
+    let mut peak_at = vec![-1i32; size];
+    let mut peaks: Vec<Peak> = Vec::new();
+
+    for y in 0..bh {
+        for x in 0..bw {
+            let i = y * bw + x;
+            if local[i] == 0 {
+                continue;
+            }
+            let d = dist[i];
+            if d < min_peak {
+                continue;
+            }
+            let mut is_peak = true;
+            'neighbors: for dy in -1i32..=1 {
+                let yy = y as i32 + dy;
+                if yy < 0 || yy >= bh as i32 {
+                    continue;
+                }
+                for dx in -1i32..=1 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let xx = x as i32 + dx;
+                    if xx < 0 || xx >= bw as i32 {
+                        continue;
+                    }
+                    if dist[yy as usize * bw + xx as usize] > d + 0.01 {
+                        is_peak = false;
+                        break 'neighbors;
+                    }
+                }
+            }
+            if is_peak {
+                peak_at[i] = peaks.len() as i32;
+                peaks.push(Peak {
+                    x: x as f32,
+                    y: y as f32,
+                    d,
+                });
+            }
+        }
+    }
+
+    let mut used = vec![false; peaks.len()];
+    let mut plateaus: Vec<Peak> = Vec::new();
+    for start in 0..peaks.len() {
+        if used[start] {
+            continue;
+        }
+        let mut todo = vec![start];
+        used[start] = true;
+        let mut sum_x = 0f32;
+        let mut sum_y = 0f32;
+        let mut best = 0f32;
+        let mut members = 0usize;
+        while let Some(index) = todo.pop() {
+            let peak = &peaks[index];
+            sum_x += peak.x;
+            sum_y += peak.y;
+            members += 1;
+            if peak.d > best {
+                best = peak.d;
+            }
+            for dy in -1i32..=1 {
+                let yy = peak.y as i32 + dy;
+                if yy < 0 || yy >= bh as i32 {
+                    continue;
+                }
+                for dx in -1i32..=1 {
+                    let xx = peak.x as i32 + dx;
+                    if xx < 0 || xx >= bw as i32 {
+                        continue;
+                    }
+                    let other = peak_at[yy as usize * bw + xx as usize];
+                    if other >= 0 {
+                        let other = other as usize;
+                        if !used[other] && (peaks[other].d - peak.d).abs() < 0.75 {
+                            used[other] = true;
+                            todo.push(other);
+                        }
+                    }
+                }
+            }
+        }
+        plateaus.push(Peak {
+            x: sum_x / members as f32,
+            y: sum_y / members as f32,
+            d: best,
+        });
+    }
+
+    plateaus.sort_by(|a, b| b.d.partial_cmp(&a.d).unwrap_or(std::cmp::Ordering::Equal));
+    let mut keep: Vec<Peak> = Vec::new();
+    for peak in plateaus {
+        let mut ok = true;
+        for other in &keep {
+            let dx = other.x - peak.x;
+            let dy = other.y - peak.y;
+            if (dx * dx + dy * dy).sqrt() < 2.5f32.max(0.9 * other.d.max(peak.d)) {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            keep.push(peak);
+            if keep.len() >= 12 {
+                break;
+            }
+        }
+    }
+
+    if keep.len() < 2 {
+        return None;
+    }
+
+    Some(
+        keep.into_iter()
+            .map(|peak| Shape {
+                id: 0,
+                area: std::f32::consts::PI * peak.d * peak.d,
+                cx: min_x as f32 + peak.x + 0.5,
+                cy: min_y as f32 + peak.y + 0.5,
+                min_x,
+                min_y,
+                max_x: shape.max_x,
+                max_y: shape.max_y,
+                bw: peak.d * 2.0,
+                bh: peak.d * 2.0,
+                border: shape.border,
+                roundness: 1.0,
+                solidity: 1.0,
+                d_eq: peak.d * 2.0,
+                estimated: true,
+            })
+            .collect(),
+    )
+}
+
+fn convex_hull_area(points: &[(i32, i32)]) -> f32 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let mut sorted = points.to_vec();
+    sorted.sort();
+
+    let cross = |o: &(i32, i32), a: &(i32, i32), b: &(i32, i32)| -> i64 {
+        (a.0 - o.0) as i64 * (b.1 - o.1) as i64 - (a.1 - o.1) as i64 * (b.0 - o.0) as i64
+    };
+
+    let mut lower: Vec<(i32, i32)> = Vec::new();
+    for p in &sorted {
+        while lower.len() >= 2
+            && cross(&lower[lower.len() - 2], &lower[lower.len() - 1], p) <= 0
+        {
+            lower.pop();
+        }
+        lower.push(*p);
+    }
+
+    let mut upper: Vec<(i32, i32)> = Vec::new();
+    for p in sorted.iter().rev() {
+        while upper.len() >= 2
+            && cross(&upper[upper.len() - 2], &upper[upper.len() - 1], p) <= 0
+        {
+            upper.pop();
+        }
+        upper.push(*p);
+    }
+
+    lower.pop();
+    upper.pop();
+    let hull: Vec<(i32, i32)> = lower.into_iter().chain(upper).collect();
+    if hull.len() < 3 {
+        return 0.0;
+    }
+
+    let mut area = 0f64;
+    for i in 0..hull.len() {
+        let j = if i == 0 { hull.len() - 1 } else { i - 1 };
+        area += hull[j].0 as f64 * hull[i].1 as f64 - hull[i].0 as f64 * hull[j].1 as f64;
+    }
+    (area.abs() / 2.0) as f32
+}
+
+fn fill_holes(mask: &mut [u8], w: usize, h: usize) {
+    let n = w * h;
+    let mut outside = vec![0u8; n];
+    let mut stack: Vec<usize> = Vec::new();
+
+    fn push(index: usize, mask: &[u8], outside: &mut [u8], stack: &mut Vec<usize>) {
+        if mask[index] == 0 && outside[index] == 0 {
+            outside[index] = 1;
+            stack.push(index);
+        }
+    }
+
+    for x in 0..w {
+        push(x, mask, &mut outside, &mut stack);
+        push((h - 1) * w + x, mask, &mut outside, &mut stack);
+    }
+    for y in 0..h {
+        push(y * w, mask, &mut outside, &mut stack);
+        push(y * w + w - 1, mask, &mut outside, &mut stack);
+    }
+
+    while let Some(index) = stack.pop() {
+        let x = index % w;
+        let y = index / w;
+        if x > 0 {
+            push(index - 1, mask, &mut outside, &mut stack);
+        }
+        if x + 1 < w {
+            push(index + 1, mask, &mut outside, &mut stack);
+        }
+        if y > 0 {
+            push(index - w, mask, &mut outside, &mut stack);
+        }
+        if y + 1 < h {
+            push(index + w, mask, &mut outside, &mut stack);
+        }
+    }
+
+    for i in 0..n {
+        if mask[i] == 0 && outside[i] == 0 {
+            mask[i] = 1;
+        }
+    }
+}
+
+fn box_blur(src: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
+    let mut temp = vec![0f32; w * h];
+    let mut out = vec![0f32; w * h];
+    let norm = 1.0 / (2 * radius + 1) as f32;
+
+    for y in 0..h {
+        let row = y * w;
+        let mut acc = 0f32;
+        for x in -(radius as isize)..=radius as isize {
+            let idx = row + clamp_index(x, w);
+            acc += src[idx];
+        }
+        for x in 0..w {
+            temp[row + x] = acc * norm;
+            let out_index = if x >= radius { x - radius } else { 0 };
+            let in_index = (x + radius + 1).min(w - 1);
+            acc += src[row + in_index] - src[row + out_index];
+        }
+    }
+
+    for x in 0..w {
+        let mut acc = 0f32;
+        for y in -(radius as isize)..=radius as isize {
+            let idx = clamp_index(y, h) * w + x;
+            acc += temp[idx];
+        }
+        for y in 0..h {
+            out[y * w + x] = acc * norm;
+            let out_index = if y >= radius { y - radius } else { 0 };
+            let in_index = (y + radius + 1).min(h - 1);
+            acc += temp[in_index * w + x] - temp[out_index * w + x];
+        }
+    }
+
+    out
+}
+
+fn clamp_index(value: isize, len: usize) -> usize {
+    if value < 0 {
+        0
+    } else if value >= len as isize {
+        len - 1
+    } else {
+        value as usize
+    }
+}
+
+fn otsu(hist: &[u32; 256], total: usize) -> i32 {
+    let mut sum = 0f64;
+    for i in 0..256 {
+        sum += i as f64 * hist[i] as f64;
+    }
+
+    let mut sum_b = 0f64;
+    let mut weight_b = 0u64;
+    let mut best = -1f64;
+    let mut start = 127usize;
+    let mut end = 127usize;
+
+    for i in 0..256 {
+        weight_b += hist[i] as u64;
+        if weight_b == 0 {
+            continue;
+        }
+        let weight_f = total as u64 - weight_b;
+        if weight_f == 0 {
+            break;
+        }
+        sum_b += i as f64 * hist[i] as f64;
+        let mean_b = sum_b / weight_b as f64;
+        let mean_f = (sum - sum_b) / weight_f as f64;
+        let between = weight_b as f64 * weight_f as f64 * (mean_b - mean_f).powi(2);
+        let tolerance = if best > 0.0 { best * 1e-12 } else { 0.0 };
+        if between > best + tolerance {
+            best = between;
+            start = i;
+            end = i;
+        } else if between >= best - tolerance {
+            end = i;
+        }
+    }
+
+    ((start + end) as f64 / 2.0).round() as i32
+}
+
+fn median(values: &mut [f32]) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let middle = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[middle]
+    } else {
+        (values[middle - 1] + values[middle]) / 2.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Rgba, RgbaImage};
+
+    fn white(w: u32, h: u32) -> RgbaImage {
+        RgbaImage::from_pixel(w, h, Rgba([245, 245, 245, 255]))
+    }
+
+    fn circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, color: [u8; 4]) {
+        for y in (cy - r)..=(cy + r) {
+            for x in (cx - r)..=(cx + r) {
+                if x < 0 || y < 0 || x >= img.width() as i32 || y >= img.height() as i32 {
+                    continue;
+                }
+                let dx = x - cx;
+                let dy = y - cy;
+                if dx * dx + dy * dy <= r * r {
+                    img.put_pixel(x as u32, y as u32, Rgba(color));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detects_two_circles() {
+        let mut img = white(200, 200);
+        circle(&mut img, 60, 60, 8, [40, 40, 40, 255]);
+        circle(&mut img, 140, 140, 10, [40, 40, 40, 255]);
+        let params = Params {
+            min_d: 2.0,
+            ..Default::default()
+        };
+        let result = analyze(&img, &params).expect("analysis");
+        assert_eq!(result.blobs.len(), 2);
+        assert!(result.blobs.iter().all(|blob| blob.d_eq > 12.0));
+        assert_eq!(result.polarity, Polarity::Dark);
+    }
+
+    #[test]
+    fn splits_touching_pair() {
+        let mut img = white(200, 200);
+        circle(&mut img, 90, 100, 10, [30, 30, 30, 255]);
+        circle(&mut img, 110, 100, 10, [30, 30, 30, 255]);
+        let params = Params {
+            min_d: 2.0,
+            ..Default::default()
+        };
+        let result = analyze(&img, &params).expect("analysis");
+        assert!(result.split_count >= 1, "split_count={}", result.split_count);
+        assert!(result.blobs.len() >= 2);
+        assert!(result.blobs.iter().any(|blob| blob.estimated));
+    }
+
+    #[test]
+    fn filters_too_small() {
+        let mut img = white(100, 100);
+        circle(&mut img, 50, 50, 1, [30, 30, 30, 255]);
+        let result = analyze(&img, &Params::default()).expect("analysis");
+        assert!(result.blobs.is_empty());
+        assert!(result.counts.too_small >= 1);
+    }
+
+    #[test]
+    fn channel_selection_works() {
+        let mut img = RgbaImage::from_pixel(120, 120, Rgba([200, 100, 100, 255]));
+        circle(&mut img, 60, 60, 12, [40, 100, 100, 255]);
+
+        let red = analyze(
+            &img,
+            &Params {
+                channel: Channel::Red,
+                min_d: 2.0,
+                ..Default::default()
+            },
+        )
+        .expect("red channel");
+        assert_eq!(red.blobs.len(), 1);
+
+        let green = analyze(&img, &Params {
+            channel: Channel::Green,
+            ..Default::default()
+        });
+        assert!(green.is_err());
+    }
+
+    #[test]
+    fn low_contrast_is_an_error() {
+        let img = RgbaImage::from_pixel(50, 50, Rgba([128, 128, 128, 255]));
+        let error = analyze(&img, &Params::default()).unwrap_err();
+        assert!(error.contains("Kontrast"));
+    }
+
+    #[test]
+    fn demo_image_is_analyzable() {
+        let img = crate::demo::demo_image();
+        let result = analyze(&img, &Params::default()).expect("demo analysis");
+        assert!(result.blobs.len() > 20, "only {} blobs", result.blobs.len());
+    }
+}
