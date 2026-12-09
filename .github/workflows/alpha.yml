@@ -16,6 +16,8 @@ concurrency:
 jobs:
   windows:
     name: Alpha für Windows bauen
+    # A version commit from this workflow must not start another build.
+    if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Alpha v') }}
     runs-on: windows-latest
 
     steps:
