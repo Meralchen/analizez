@@ -2,9 +2,10 @@
 
 ## Mission
 
-`analizez` is a small scientific desktop and web app. It finds and measures fat
-droplets and particles in microscopy images. It started from the Fiji/ImageJ
-macro written by Meralchen's sister; that macro is the scientific reference.
+`analizez` finds and measures fat droplets and particles in microscopy images.
+It started from the Fiji/ImageJ macro written by Meralchen's sister; that macro is
+the scientific reference. The native Rust client is the successor, and the web
+app stays available for the browser.
 
 The app must stay easy to understand for a non-programmer. A professional look
 is welcome, unnecessary complexity is not.
@@ -27,51 +28,88 @@ is welcome, unnecessary complexity is not.
 - The app measures candidates. It must not claim a biological or medical
   diagnosis. Keep the warning that results need visual control.
 - Do not silently change measurement definitions. Document changes to
-  thresholding, watershed splitting or size calculations.
+  thresholding, splitting or size calculations.
 - Keep `legacy/CLSM_MorphoKandidaten_v02c_Radialkontrast.ijm` unchanged. If the
   macro needs a fix, add a new copy under `legacy/` and explain why.
 - No Hough transform, no merge step and no automatic fat-droplet count unless
   the owner asks for it. The original macro intentionally avoids those.
+- The native analysis is a port of `web/js/analyze.js`. Keep the classical mask
+  and measurements as the baseline. The KI model may filter or re-rank
+  candidates, but it must not silently replace the measurement or auto-count.
+- A trained KI model must show its accuracy and must be evaluated on images that
+  were not used for training. Do not hide uncertain candidates.
 
 ## Architecture
 
-- `web/` is the single UI and analysis implementation. It must also work as a
-  plain static site without Tauri.
-- `src-tauri/` is a thin Rust shell: window, save dialog, update check, update
-  install. Keep business logic out of Rust unless it cannot live in the browser.
-- The app must keep working in a browser. Guard every `window.__TAURI__` call.
-- Do not add a database, login, cloud upload or telemetry. Images stay local.
+- `native/` is the Windows client. It is pure Rust with egui/eframe; no WebView,
+  no Tauri, no JavaScript.
+  - `native/core/` holds image analysis, cloud statistics, demo image, metadata
+    and the small candidate classifier.
+  - `native/app/` holds the two tabs (Analyse and KI), image view, exports and
+    the update check.
+- `web/` is the browser app. It must keep working as a plain static site. Guard
+  every `window.__TAURI__` call.
+- `src-tauri/` is the old Tauri shell. It stays in the repository but is not part
+  of the native release. Do not build the Windows release from it.
+- `legacy/` holds the unchanged Fiji macro.
+- Do not add a database, login, cloud upload or telemetry. Images and labels stay
+  local.
 - UI language is German. Code comments and developer docs are English.
 
 ## Versions and releases
 
-- The app uses an alpha sequence. `VERSION` is the source of the public
-  version: `0.a`, `0.b`, … `0.z`, `1.a`, … Do not edit the version by hand.
-- The workflow `.github/workflows/alpha.yml` runs on every push to `main`.
-  If tag `v<VERSION>` exists, it advances to the next alpha version, writes
-  `VERSION`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`,
+- The app uses an alpha sequence. `VERSION` is the source of the public version:
+  `0.a`, `0.b`, … `0.z`, `1.a`, … Do not edit the version by hand.
+- The workflow `.github/workflows/alpha.yml` runs on every push to `main`. If tag
+  `v<VERSION>` exists, it advances to the next alpha version, writes `VERSION`,
+  `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`,
   `src-tauri/src/version.rs` and `web/js/version.js`, commits as Meralchen and
-  pushes. Then it builds the Windows assets and creates the release.
-- The Windows semver is derived from the alpha version: `0.a` → `0.1.0`,
-  `0.z` → `0.26.0`, `1.a` → `1.1.0`. Cargo and Tauri must match.
-- The app displays and compares alpha versions. `src-tauri/src/lib.rs` must
-  read `ALPHA_VERSION` and compare tags `v0.a`/`v0.b` by number and letter.
-- The portable asset name is part of the updater contract:
+  pushes. Then it builds the native app and creates the release.
+- The native app reads `VERSION` at compile time
+  (`include_str!("../../../VERSION")`). The public version is the alpha tag, not
+  the crate version in `native/app/Cargo.toml`.
+- The workflow builds the native app with
+  `cargo build --release --manifest-path native/Cargo.toml`. The native CI
+  resolves the lockfile from `native/Cargo.toml`; a committed `native/Cargo.lock`
+  is not required in this alpha.
+- The workflow releases one portable asset:
+  `dist/analizez-windows-x86_64.exe`. An installer is not part of this native
+  alpha. Do not re-add the old NSIS/Tauri steps without an explicit request.
+- The old Tauri and web version files are still written so the browser app and
+  the old shell show the same alpha number. They are compatibility files.
+- The portable asset name is the update contract:
   `analizez-windows-x86_64.exe`. Do not rename it without updating
-  `src-tauri/src/lib.rs`.
-- The updater downloads only from
-  `https://github.com/Meralchen/analizez/releases/download/`.
-- Auto-update and GitHub Pages need a public repository. Do not work around
-  that with tokens or credentials in the app.
+  `native/app/src/update.rs`.
+- The native update check reads
+  `https://api.github.com/repos/Meralchen/analizez/releases/latest` and opens the
+  release page. It must not contain a GitHub token and must not block the UI
+  thread.
+- Auto-update and GitHub Pages need a public repository. Do not work around that
+  with tokens or credentials in the app.
+
+## KI and data
+
+- The KI tab labels candidates as Tröpfchen, kein Tröpfchen, Kern or Artefakt.
+  Labels and model stay under the user's local data directory.
+- The in-app model is a small logistic regression on candidate features. It is a
+  filter, not a segmentation model and not a count.
+- Train/test split is by image. Never report accuracy from the same images used
+  to fit the model.
+- Export labels as CSV for larger models outside the app. Do not add cloud
+  training or upload images.
+- If a larger model is added later, import an offline model (for example ONNX)
+  and keep the classical detector as a fallback.
 
 ## Checks before calling work done
 
+- `cargo test --manifest-path native/Cargo.toml -p analizez-core`
+- `cargo check --manifest-path native/Cargo.toml -p analizez` when GUI libraries are available
 - `node --check web/js/app.js web/js/chrome.js web/js/version.js`
   (and the other web modules)
 - `python3 -m json.tool src-tauri/tauri.conf.json web/manifest.json`
 - `python3 scripts/next_alpha.py 0.a` → `0.b`; `0.z` → `1.a`
-- `cd src-tauri && cargo check` when a Rust toolchain is available
-- open the web app, load the demo image, confirm detection and both exports
+- open the native app, load the demo image, switch both tabs, label a few
+  candidates, train, confirm the KI filter and both exports
 - check the logo in light and dark mode; the version badge must say `Alpha`
 - for a Windows change, confirm the GitHub Actions alpha build passes
 
