@@ -3,25 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <meta name="description" content="analizez misst Fettkugeln und Partikel in Mikroskopbildern. Lokal, ohne Cloud.">
   <title>analizez · Fettkugeln messen</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#0c1416">
+  <meta name="theme-color" id="metaThemeColor" content="#f2f0e9">
   <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="theme.css?v=1">
+  <script>
+    try {
+      if (localStorage.getItem('analizez-theme') === 'dark') {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    } catch (error) {}
+  </script>
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <img class="brand-logo" src="logo.svg" alt="analizez Logo" width="42" height="42">
+      <img class="brand-logo" id="brandLogo" src="logo-light.svg" alt="analizez Logo" width="42" height="42">
       <div>
         <h1>analizez</h1>
         <p>Fettkugeln und Partikel in Mikroskopbildern messen</p>
       </div>
     </div>
     <div class="topbar-actions">
+      <span class="tag version-tag" id="versionTag">Alpha v0.a</span>
+      <button class="btn ghost icon-btn" id="themeToggle" type="button" aria-label="Dunkles Design" title="Dunkles Design" aria-pressed="false">☾</button>
       <a class="btn ghost app-link" href="https://github.com/Meralchen/analizez/releases/latest" target="_blank" rel="noopener">Windows-App ↓</a>
       <button class="btn ghost" id="exportPng" disabled>Bild als PNG</button>
       <button class="btn ghost" id="exportCsv" disabled>Messwerte als CSV</button>
@@ -240,6 +250,8 @@
   </main>
 
   <noscript>Dieses Programm braucht JavaScript.</noscript>
+  <script src="js/version.js"></script>
+  <script src="js/chrome.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

@@ -1,0 +1,189 @@
+/* Light/dark switch, logo and alpha badge. The base design stays in styles.css. */
+
+.version-tag {
+  flex: none;
+  max-width: none;
+  padding: 5px 9px;
+  font-size: 10px;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+
+.icon-btn {
+  min-width: 34px;
+  padding: 6px 9px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.brand-logo {
+  background: #fcfcfc;
+}
+
+html[data-theme="dark"] {
+  --paper: #0e1110;
+  --paper-deep: #131716;
+  --panel: #171b19;
+  --ink: #eceee9;
+  --ink-2: #b9c1ba;
+  --muted: #8b958d;
+  --line: #29302b;
+  --line-strong: #3a433c;
+  --accent: #34d399;
+  --accent-dark: #10b981;
+  --accent-soft: #123028;
+  --stage: #090c0b;
+  color-scheme: dark;
+}
+
+html[data-theme="dark"] body {
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(52, 211, 153, 0.07), transparent 60%),
+    var(--paper);
+}
+
+html[data-theme="dark"] .brand-logo {
+  background: #141416;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+html[data-theme="dark"] .btn {
+  background: #e7ece5;
+  border-color: #e7ece5;
+  color: #111512;
+}
+
+html[data-theme="dark"] .btn:hover {
+  background: #ffffff;
+  border-color: #ffffff;
+}
+
+html[data-theme="dark"] .btn.ghost {
+  background: transparent;
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+html[data-theme="dark"] .btn.ghost:hover {
+  background: #1f2521;
+  border-color: #4a554d;
+}
+
+html[data-theme="dark"] .stage-actions .btn.ghost {
+  color: #dfe7e0;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+html[data-theme="dark"] .stage-actions .btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+html[data-theme="dark"] .file-drop {
+  background: #131817;
+  border-color: var(--line-strong);
+}
+
+html[data-theme="dark"] .file-drop:hover {
+  background: #16211c;
+  border-color: var(--accent);
+}
+
+html[data-theme="dark"] input[type="text"],
+html[data-theme="dark"] select {
+  background: #0f1412;
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+html[data-theme="dark"] input[type="text"]:focus,
+html[data-theme="dark"] select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+html[data-theme="dark"] .tag {
+  background: #1e2420;
+  border-color: var(--line);
+  color: var(--muted);
+}
+
+html[data-theme="dark"] .tag.is-set {
+  background: var(--accent-soft);
+  border-color: #1e4d40;
+  color: #7de6c6;
+}
+
+html[data-theme="dark"] .tag.warm {
+  background: #2c2213;
+  border-color: #584323;
+  color: #f0c27b;
+}
+
+html[data-theme="dark"] .tag.cool {
+  background: #152430;
+  border-color: #294a5f;
+  color: #8dc8ed;
+}
+
+html[data-theme="dark"] .calib-panel {
+  background: #10201d;
+  border-color: #1d4a43;
+}
+
+html[data-theme="dark"] .calib-readout {
+  color: #8fe4d1;
+}
+
+html[data-theme="dark"] .scale-hint {
+  background: #131817;
+  border-color: var(--line);
+}
+
+html[data-theme="dark"] .scale-hint small {
+  color: var(--muted);
+}
+
+html[data-theme="dark"] .update-banner {
+  background: #2a2212;
+  border-color: #5c4a22;
+}
+
+html[data-theme="dark"] .note {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+html[data-theme="dark"] tbody tr:hover {
+  background: #1b211d;
+}
+
+html[data-theme="dark"] tbody tr.selected {
+  background: var(--accent-soft);
+}
+
+html[data-theme="dark"] tbody tr.selected td {
+  color: #7de6c6;
+}
+
+html[data-theme="dark"] th {
+  background: var(--panel);
+}
+
+html[data-theme="dark"] .hist {
+  border-bottom-color: var(--line-strong);
+}
+
+html[data-theme="dark"] .linkish:hover {
+  color: var(--accent);
+}
+
+@media (max-width: 700px) {
+  .version-tag {
+    order: -1;
+    margin-right: auto;
+  }
+
+  .icon-btn {
+    min-width: 32px;
+  }
+}
