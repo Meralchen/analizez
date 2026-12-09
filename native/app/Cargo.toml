@@ -5,6 +5,11 @@ edition = "2021"
 description = "analizez native microscopy client"
 license = "MIT"
 
+[features]
+default = []
+# Keep the console window in release builds (debugging and log output).
+console = []
+
 [dependencies]
 analizez-core = { path = "../core" }
 eframe = { version = "0.29", default-features = true, features = ["persistence"] }

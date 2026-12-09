@@ -100,10 +100,10 @@ jobs:
         with:
           workspaces: native -> target
 
-      - name: Windows-App bauen
+      - name: Windows-App bauen (ohne Konsole)
         run: cargo build --release --manifest-path native/Cargo.toml
 
-      - name: Dateien sammeln
+      - name: GUI-Datei sammeln
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -111,6 +111,17 @@ jobs:
           $exe = "native/target/release/analizez.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "Die native Windows-App wurde nicht gebaut." }
           Copy-Item -LiteralPath $exe -Destination "dist/analizez-windows-x86_64.exe"
+
+      - name: Windows-App bauen (mit Konsole)
+        run: cargo build --release --manifest-path native/Cargo.toml -p analizez --features console
+
+      - name: Konsolen-Datei sammeln
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "native/target/release/analizez.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Die Konsolen-Variante wurde nicht gebaut." }
+          Copy-Item -LiteralPath $exe -Destination "dist/analizez-windows-x86_64-console.exe"
           Get-ChildItem -Path dist
 
       - name: Build als Artefakt sichern
@@ -138,7 +149,8 @@ jobs:
 
             ### Windows
 
-            - `analizez-windows-x86_64.exe` – portable native App, keine Installation nötig.
+            - `analizez-windows-x86_64.exe` – portable native App ohne Konsolenfenster, keine Installation nötig.
+            - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsolenfenster, für Fehlersuche und Protokoll.
             - Ein Installer ist in dieser nativen Alpha noch nicht enthalten.
 
             Windows kann beim ersten Start einen SmartScreen-Hinweis zeigen, weil
@@ -160,6 +172,7 @@ jobs:
             Das Makro bleibt im Ordner `legacy/` erhalten.
           files: |
             dist/analizez-windows-x86_64.exe
+            dist/analizez-windows-x86_64-console.exe
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
