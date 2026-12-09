@@ -46,6 +46,30 @@ analizez-Zusatzwerte aus demselben Lauf:
 | Getrennte Klumpen | 26 | 56 |
 | Zu klein / zu groß / nicht rund / Rand | 217 / 0 / 14 / 3 | 294 / 0 / 3 / 0 |
 
+## Zweite Auswertung ohne Filter (Fiji-nah)
+
+Damit die Erkennung selbst verglichen wird und nicht nur die Filter, lief
+analizez ein zweites Mal mit `min_d = 0`, `max_d = ∞`, `min_round = 0`,
+`min_solidity = 0`, `max_aspect = 0`, `split = false` und
+`exclude_border = false`. Diese Auswertung zählt also alle Segmente inklusive
+Rand, ohne Größen- oder Formfilter.
+
+| Kennzahl | perilipin-d Makro | perilipin-d Fiji-nah | perilipin-a Makro | perilipin-a Fiji-nah |
+|---|---:|---:|---:|---:|
+| Segmente | 728 | 287 | 712 | 283 |
+| Mittlere Fläche | 1079,58 px² | 85,5 px² | 1090,52 px² | 60,7 px² |
+| Bedeckung | 98,12 % | 3,06 % | 98,47 % | 2,18 % |
+| Mittlerer D_eq | 9,22 px | 7,64 px | 8,55 px | 7,00 px |
+| Median D_eq | 5,75 px | 6,18 px | 5,17 px | 5,75 px |
+
+Der Median-D_eq liegt jetzt dicht beieinander (6,18 vs. 5,75 px bzw. 5,75 vs.
+5,17 px). Die Zahl der Segmente und die Bedeckung bleiben aber weit entfernt:
+Das Makro markiert mit lokalem Radialkontrast fast das ganze Bild als
+Vordergrund (98 %), analizez mit Otsu nur die dunklen Tröpfchen (2–3 %).
+Selbst ohne Filter stimmt also die Segmentierung nicht überein. Die Erkennung
+findet dieselbe Größenordnung von Objekten, aber nicht dieselbe Fläche. Das ist
+der ehrliche Befund; ein manuell gezählter Goldstandard fehlt weiterhin.
+
 ## Erklärung der Abweichungen
 
 1. **Andere Grundgesamtheit.** Das Makro liefert Segmente inklusive

@@ -31,7 +31,13 @@ pub fn read_metadata(path: &Path) -> Metadata {
 
     let mut texts: Vec<String> = Vec::new();
 
-    if bytes.len() > 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+    let is_tiff = bytes.len() > 4
+        && ((bytes[0] == b'I' && bytes[1] == b'I' && bytes[2] == 42 && bytes[3] == 0)
+            || (bytes[0] == b'M' && bytes[1] == b'M' && bytes[2] == 0 && bytes[3] == 42));
+    if is_tiff {
+        read_ome(path, &mut out);
+        read_exif(path, &mut out, &mut texts);
+    } else if bytes.len() > 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
         read_exif(path, &mut out, &mut texts);
     } else if bytes.len() > 8
         && bytes[0] == 0x89
@@ -61,6 +67,94 @@ pub fn read_metadata(path: &Path) -> Metadata {
     out.candidates
         .sort_by_key(|candidate| if candidate.high_confidence { 0 } else { 1 });
     out
+}
+
+fn read_ome(path: &Path, out: &mut Metadata) {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(_) => return,
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let start = match text.find("<OME") {
+        Some(start) => start,
+        None => return,
+    };
+    let end = text[start..]
+        .find("</OME>")
+        .map(|offset| start + offset + 6)
+        .unwrap_or_else(|| (start + 200_000).min(text.len()));
+    let xml = &text[start..end];
+    match parse_ome_scale(xml) {
+        Ok(Some(candidate)) => {
+            out.rows.push((
+                "OME-Maßstab".into(),
+                format!("{:.5} µm/px ({})", candidate.um_per_px, candidate.source),
+            ));
+            add_candidate(out, candidate);
+        }
+        Ok(None) => {}
+        Err(message) => {
+            out.rows.push(("OME-Maßstab".into(), message));
+        }
+    }
+}
+
+/// Read `PhysicalSizeX/Y` from an OME-XML block. A missing or unknown unit is
+/// an error, never a silent micrometre value.
+pub fn parse_ome_scale(xml: &str) -> Result<Option<ScaleCandidate>, String> {
+    let x = attribute(xml, "PhysicalSizeX");
+    let y = attribute(xml, "PhysicalSizeY");
+    let value = match x.or(y) {
+        Some(value) => value,
+        None => return Ok(None),
+    };
+    let value: f32 = value
+        .parse()
+        .map_err(|_| format!("OME-Maßstab ist keine Zahl: {value}"))?;
+    if !(value > 0.0) || !value.is_finite() {
+        return Err("OME-Maßstab ist ungültig.".to_string());
+    }
+    let unit = attribute(xml, "PhysicalSizeXUnit")
+        .or_else(|| attribute(xml, "PhysicalSizeYUnit"));
+    let unit = match unit {
+        Some(unit) => unit,
+        None => {
+            return Err(
+                "OME-Maßstab ohne Einheit. Bitte µm pro Pixel von Hand setzen.".to_string(),
+            )
+        }
+    };
+    let factor = match unit.trim().to_ascii_lowercase().as_str() {
+        "µm" | "μm" | "um" => 1.0f32,
+        "nm" => 0.001,
+        "mm" => 1000.0,
+        "m" => 1_000_000.0,
+        "inch" | "in" => 25_400.0,
+        other => {
+            return Err(format!(
+                "OME-Einheit „{other}“ ist unbekannt. Bitte µm pro Pixel von Hand setzen."
+            ))
+        }
+    };
+    let um_per_px = value * factor;
+    if !(0.001..=200.0).contains(&um_per_px) {
+        return Err(format!(
+            "OME-Maßstab {value} {unit} liegt außerhalb des erwarteten Bereichs."
+        ));
+    }
+    Ok(Some(ScaleCandidate {
+        um_per_px,
+        source: format!("OME: {value} {unit}/px"),
+        high_confidence: true,
+    }))
+}
+
+fn attribute(xml: &str, name: &str) -> Option<String> {
+    let pattern = format!("{name}=\"");
+    let start = xml.find(&pattern)? + pattern.len();
+    let rest = &xml[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
 }
 
 fn read_exif(path: &Path, out: &mut Metadata, texts: &mut Vec<String>) {
@@ -372,6 +466,28 @@ mod tests {
         let scale = find_scale_in_text("Pixel size: 0,5 µm/px, 40x");
         assert!(scale.iter().any(|item| (item.um_per_px - 0.5).abs() < 1e-6));
         assert_eq!(find_magnification("Objektiv 40x / 0.95"), Some(40.0));
+    }
+
+    #[test]
+    fn reads_ome_physical_size() {
+        let xml = r#"<OME><Image><Pixels PhysicalSizeX="0.25" PhysicalSizeXUnit="µm" PhysicalSizeY="0.25" PhysicalSizeYUnit="µm"/></Image></OME>"#;
+        let candidate = parse_ome_scale(xml).unwrap().unwrap();
+        assert!((candidate.um_per_px - 0.25).abs() < 1e-6);
+        assert!(candidate.high_confidence);
+    }
+
+    #[test]
+    fn ome_without_unit_is_an_error() {
+        let xml = r#"<OME><Pixels PhysicalSizeX="0.25"/></OME>"#;
+        let error = parse_ome_scale(xml).unwrap_err();
+        assert!(error.contains("ohne Einheit"));
+    }
+
+    #[test]
+    fn ome_nanometres_are_converted() {
+        let xml = r#"<OME><Pixels PhysicalSizeX="250" PhysicalSizeXUnit="nm"/></OME>"#;
+        let candidate = parse_ome_scale(xml).unwrap().unwrap();
+        assert!((candidate.um_per_px - 0.25).abs() < 1e-6);
     }
 
     #[test]

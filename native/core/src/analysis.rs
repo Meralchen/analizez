@@ -33,7 +33,7 @@ impl Default for Polarity {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Params {
     pub polarity: Polarity,
     pub threshold_offset: i32,
@@ -166,9 +166,34 @@ pub fn analyze_with_intensity(
     intensity: Option<&[f32]>,
     params: &Params,
 ) -> Result<AnalysisResult, String> {
+    analyze_inner(image, intensity, params, None)
+}
+
+/// Like [`analyze_with_intensity`], but only pixels with `roi[i] != 0` are
+/// measured. The ROI mask must match the image dimensions.
+pub fn analyze_with_roi(
+    image: &RgbaImage,
+    intensity: Option<&[f32]>,
+    params: &Params,
+    roi: &[u8],
+) -> Result<AnalysisResult, String> {
+    analyze_inner(image, intensity, params, Some(roi))
+}
+
+fn analyze_inner(
+    image: &RgbaImage,
+    intensity: Option<&[f32]>,
+    params: &Params,
+    roi: Option<&[u8]>,
+) -> Result<AnalysisResult, String> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return Err("Das Bild ist leer.".to_string());
+    }
+    if let Some(roi) = roi {
+        if roi.len() != width as usize * height as usize {
+            return Err("Die ROI-Maske passt nicht zur Bildgröße.".to_string());
+        }
     }
 
     let w = width as usize;
@@ -276,6 +301,11 @@ pub fn analyze_with_intensity(
     }
 
     fill_holes(&mut mask, w, h);
+    if let Some(roi) = roi {
+        for i in 0..n {
+            mask[i] &= roi[i];
+        }
+    }
 
     let mut labels = vec![0i32; n];
     let mut components: Vec<Component> = Vec::new();
@@ -1260,6 +1290,33 @@ mod tests {
         assert_eq!(result.blobs.len(), 2);
         assert!(result.blobs.iter().all(|blob| blob.d_eq > 12.0));
         assert_eq!(result.polarity, Polarity::Dark);
+    }
+
+    #[test]
+    fn roi_keeps_only_objects_inside() {
+        let mut img = white(200, 200);
+        circle(&mut img, 60, 60, 8, [40, 40, 40, 255]);
+        circle(&mut img, 140, 140, 10, [40, 40, 40, 255]);
+        let params = Params {
+            min_d: 2.0,
+            ..Default::default()
+        };
+        let mut roi = vec![0u8; 200 * 200];
+        for y in 100..200 {
+            for x in 100..200 {
+                roi[y * 200 + x] = 1;
+            }
+        }
+        let result = analyze_with_roi(&img, None, &params, &roi).expect("roi analysis");
+        assert_eq!(result.blobs.len(), 1);
+        assert!(result.blobs[0].cx > 100.0 && result.blobs[0].cy > 100.0);
+    }
+
+    #[test]
+    fn roi_mask_must_match_the_image() {
+        let img = white(20, 20);
+        let error = analyze_with_roi(&img, None, &Params::default(), &[1, 0]).unwrap_err();
+        assert!(error.contains("ROI-Maske"));
     }
 
     #[test]

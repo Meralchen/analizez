@@ -45,8 +45,26 @@ Die neue App baut auf derselben Idee auf.
 ## Was kann das Programm?
 
 - **Bild laden:** JPEG, PNG, WebP oder TIFF per Dateidialog oder Drag and Drop
-- **Maßstab:** aus den Bilddetails (EXIF/PNG) lesen, von Hand eintragen oder als
-  Linie ins Bild zeichnen
+- **Maßstab:** aus EXIF/PNG und OME-TIFF lesen (mit Einheit), von Hand eintragen
+  oder als Linie ins Bild zeichnen. Im Stapel gilt der Maßstab pro Datei, sonst
+  der Protokollwert.
+- **Volle Auflösung:** Die Messung läuft auf den Originalpixeln. Nur die Vorschau
+  wird für die Anzeige verkleinert.
+- **ROI:** Rechteck-Ausschnitt, mehrere Regionen und Ausschlussflächen; Messung
+  nur innerhalb, Maske als PNG/TIFF exportierbar.
+- **QC:** Fokus, Belichtung, Maßstab, Objektzahl und Randobjekte pro Bild, mit
+  Ampel und Zusammenfassung im PDF-Bericht.
+- **Z-Stapel:** Maximum- oder Summenprojektion und Volumenschätzung.
+- **Kanäle:** einfache Verschiebung per Kreuzkorrelation ausrichten.
+- **Statistik:** zwei Gruppen vergleichen (Mittelwert, Median, Streuung,
+  Cohen's d, Mann-Whitney, t-Test) und Boxplot als PNG.
+- **Blindmodus:** Bildnamen verbergen, Gruppen als A/B führen.
+- **Wiederholbarkeit:** zweiter Lauf mit denselben Einstellungen, Prüfsumme und
+  Abweichung im Bericht.
+- **Methodentext:** deutschen Absatz aus den Einstellungen erzeugen und kopieren.
+- **Fiji-Abgleich:** Fiji-Ergebnis-CSV importieren und die Zahlen gegenüberstellen.
+- **Kommandozeile:** `analizez --batch <ordner> --protocol <json> --out <csv>`
+  wertet einen ganzen Ordner ohne Fenster aus.
 - **Kügelchen finden:** helle und dunkle Kügelchen, mit einstellbarer Größe,
   Rundheit und Schwelle; optional Rot-, Grün- oder Blaukanal
 - **Zusammenklebende Kügelchen trennen:** damit aus einem Klumpen mehrere
@@ -71,8 +89,10 @@ ist kein Medizinprodukt und trifft keine biologische Aussage.
 
 1. [Neueste Version öffnen](https://github.com/Meralchen/analizez/releases/latest).
 2. `analizez-windows-x86_64.exe` herunterladen und starten. Das ist die portable
-   native App, sie braucht keine Installation.
-3. Ein Installer ist in dieser nativen Alpha noch nicht enthalten. Die alte
+   native App ohne Konsolenfenster, sie braucht keine Installation.
+3. `analizez-windows-x86_64-console.exe` ist dieselbe App mit Konsolenfenster.
+   Diese Variante zeigt Meldungen im Terminal und hilft bei der Fehlersuche.
+4. Ein Installer ist in dieser nativen Alpha noch nicht enthalten. Die alte
    Tauri-Hülle wird nicht mehr als Windows-Download ausgeliefert.
 
 Windows zeigt beim ersten Start möglicherweise einen SmartScreen-Hinweis, weil
@@ -204,8 +224,9 @@ Der Workflow **Alpha Release** macht das automatisch:
    und schiebt den Commit auf `main`.
 4. Er baut die native App mit
    `cargo build --release --manifest-path native/Cargo.toml` und
-   erstellt das Release `v<Version>` mit einer Datei:
-   - `analizez-windows-x86_64.exe` (portable, native App)
+   erstellt das Release `v<Version>` mit zwei Dateien:
+   - `analizez-windows-x86_64.exe` (portable, native App ohne Konsole)
+   - `analizez-windows-x86_64-console.exe` (gleiche App mit Konsolenfenster)
 5. Er stößt den Workflow **Web-App** an, damit die Browser-Version dieselbe
    Nummer bekommt.
 

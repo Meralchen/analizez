@@ -72,14 +72,20 @@ is welcome, unnecessary complexity is not.
   `cargo build --release --manifest-path native/Cargo.toml`. The native CI
   resolves the lockfile from `native/Cargo.toml`; a committed `native/Cargo.lock`
   is not required in this alpha.
-- The workflow releases one portable asset:
-  `dist/analizez-windows-x86_64.exe`. An installer is not part of this native
-  alpha. Do not re-add the old NSIS/Tauri steps without an explicit request.
+- The workflow releases two portable assets:
+  `dist/analizez-windows-x86_64.exe` (GUI subsystem, no console window) and
+  `dist/analizez-windows-x86_64-console.exe` (console subsystem, built with
+  `--features console`). An installer is not part of this native alpha. Do not
+  re-add the old NSIS/Tauri steps without an explicit request.
+- `native/app/src/main.rs` sets `windows_subsystem = "windows"` for release
+  builds unless the `console` feature is on. Keep the console variant for
+  diagnostics.
 - The old Tauri and web version files are still written so the browser app and
   the old shell show the same alpha number. They are compatibility files.
 - The portable asset name is the update contract:
   `analizez-windows-x86_64.exe`. Do not rename it without updating
-  `native/app/src/update.rs`.
+  `native/app/src/update.rs`. The console asset is additional and not used by
+  the update check.
 - The native update check reads
   `https://api.github.com/repos/Meralchen/analizez/releases/latest` and opens the
   release page. It must not contain a GitHub token and must not block the UI

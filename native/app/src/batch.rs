@@ -1,7 +1,7 @@
 //! Folder batch processing with progress and cancel.
 
 use crate::protocol::Protocol;
-use analizez_core::{analyze_with_intensity, image_stats, Blob};
+use analizez_core::{analyze_with_intensity, image_stats, qc, read_metadata, Blob};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,7 +135,7 @@ fn run(
         "\u{FEFF}Bild;Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Schaetzung\r\n",
     );
     let mut image_rows = String::from(
-        "\u{FEFF}Bild;Anzahl;Mittelwert;Median;SD;CV_Prozent;D10;D50;D90;Bedeckung_Prozent;Dichte_pro_mm2\r\n",
+        "\u{FEFF}Bild;Gruppe;Anzahl;Mittelwert;Median;SD;CV_Prozent;D10;D50;D90;Bedeckung_Prozent;Dichte_pro_mm2;Massstab_um_px;Massstab_Quelle;QC;Fokus;Saettigung_Prozent;Randobjekte\r\n",
     );
 
     for (index, path) in files.iter().enumerate() {
@@ -143,11 +143,16 @@ fn run(
             summary.cancelled = true;
             break;
         }
-        let name = path
+        let file_name = path
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("Bild")
             .to_string();
+        let name = if protocol.blind {
+            analizez_core::blind::label(index)
+        } else {
+            file_name.clone()
+        };
         let _ = tx.send(BatchEvent::Progress {
             done: index,
             total: files.len(),
@@ -162,10 +167,21 @@ fn run(
             }
         };
         let (image, intensity) = loaded;
-        let factor = protocol
-            .scale_um_per_px
-            .map(|scale| 1.0 / scale)
-            .unwrap_or(1.0);
+        let metadata = read_metadata(path);
+        let (scale, scale_source) = metadata
+            .candidates
+            .iter()
+            .find(|candidate| candidate.high_confidence)
+            .map(|candidate| (Some(candidate.um_per_px), candidate.source.clone()))
+            .unwrap_or((
+                protocol.scale_um_per_px,
+                if protocol.scale_source.is_empty() {
+                    "Protokoll".to_string()
+                } else {
+                    protocol.scale_source.clone()
+                },
+            ));
+        let factor = scale.unwrap_or(1.0);
         let result = match analyze_with_intensity(&image, intensity.as_deref(), &protocol.params) {
             Ok(result) => result,
             Err(error) => {
@@ -173,18 +189,15 @@ fn run(
                 continue;
             }
         };
-        let stats = image_stats(
-            &result.blobs,
-            result.width,
-            result.height,
-            protocol.scale_um_per_px,
-        );
+        let stats = image_stats(&result.blobs, result.width, result.height, scale);
+        let quality = qc(&image, &result.blobs, scale.is_some());
         summary.images += 1;
         summary.objects += result.blobs.len();
 
         image_rows.push_str(&format!(
-            "{};{};{};{};{};{};{};{};{};{};{}\r\n",
+            "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
             csv(&name),
+            csv(&protocol.group),
             stats.count,
             num(stats.mean_d, 3),
             num(stats.median_d, 3),
@@ -195,6 +208,12 @@ fn run(
             num(stats.d90, 3),
             num(stats.coverage_percent, 2),
             num(stats.density_per_mm2, 1),
+            scale.map(|value| num(value, 5)).unwrap_or_default(),
+            csv(&scale_source),
+            quality.grade_label(),
+            num(quality.focus, 1),
+            num(quality.saturated_percent, 2),
+            quality.border_objects,
         ));
         for blob in &result.blobs {
             object_rows.push_str(&blob_row(&name, blob, factor));

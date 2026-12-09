@@ -1,6 +1,6 @@
 //! Short PDF report with the control image, settings and key numbers.
 
-use analizez_core::{Blob, ImageStats, Params};
+use analizez_core::{Blob, ImageStats, Params, Qc};
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Write;
 use std::path::Path;
@@ -13,6 +13,8 @@ pub fn pdf(
     stats: &ImageStats,
     params: &Params,
     factor: f32,
+    qc: Option<&Qc>,
+    methods: &str,
 ) -> Result<(), String> {
     let overlay = overlay(image, blobs);
     let scaled = fit(&overlay, 1000, 700);
@@ -63,6 +65,25 @@ pub fn pdf(
         "Bedeckung: {:.2} % | Dichte: {:.1} pro mm²",
         stats.coverage_percent, stats.density_per_mm2
     ));
+    if let Some(qc) = qc {
+        lines.push(format!(
+            "QC: {} | Fokus {:.0} | gesättigt {:.1} % | Randobjekte {} | {}",
+            qc.grade_label(),
+            qc.focus,
+            qc.saturated_percent,
+            qc.border_objects,
+            if qc.flags.is_empty() {
+                "keine Warnung".to_string()
+            } else {
+                qc.flags.join(", ")
+            }
+        ));
+    }
+    lines.push(String::new());
+    lines.push("Methoden".to_string());
+    for chunk in wrap(methods, 92) {
+        lines.push(chunk);
+    }
     lines.push(String::new());
     lines.push(
         "Das Programm misst Kandidaten. Es stellt keine biologische oder medizinische"
@@ -150,6 +171,25 @@ pub fn pdf(
     std::fs::write(path, out).map_err(|error| format!("PDF schreiben fehlgeschlagen: {error}"))
 }
 
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        if !current.is_empty() && current.len() + word.len() + 1 > width {
+            lines.push(current);
+            current = String::new();
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
 fn overlay(image: &RgbaImage, blobs: &[Blob]) -> RgbImage {
     let mut out = image.clone();
     for blob in blobs {
@@ -220,6 +260,8 @@ mod tests {
             &stats,
             &Params::default(),
             1.0,
+            None,
+            "Testmethoden.",
         )
         .expect("pdf");
         let data = std::fs::read(&path).expect("read pdf");

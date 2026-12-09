@@ -20,6 +20,10 @@ pub struct Protocol {
     pub coloc_channel_b: Channel,
     pub coloc_threshold_a: f32,
     pub coloc_threshold_b: f32,
+    #[serde(default)]
+    pub blind: bool,
+    #[serde(default)]
+    pub group: String,
 }
 
 impl Protocol {
@@ -36,6 +40,8 @@ impl Protocol {
             coloc_channel_b: Channel::Red,
             coloc_threshold_a: 20.0,
             coloc_threshold_b: 20.0,
+            blind: false,
+            group: "A".to_string(),
         }
     }
 

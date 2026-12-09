@@ -1,4 +1,4 @@
-use analizez_core::{AnalysisResult, Blob, CloudStats, Metadata};
+use analizez_core::{AnalysisResult, Blob, CloudStats, Metadata, Qc};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, FontId, Frame, Layout, Pos2, Rect, RichText,
     ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui,
@@ -11,12 +11,16 @@ pub struct ImageState {
     pub texture: TextureHandle,
     pub name: String,
     pub original: (u32, u32),
+    /// Preview pixels per full-resolution pixel (<= 1).
+    pub preview_scale: f32,
     pub file_per_analysis: f32,
     pub meta: Option<Metadata>,
     pub scale_file: Option<f32>,
     pub scale_source: String,
     pub result: Option<AnalysisResult>,
     pub cloud: Option<CloudStats>,
+    pub qc: Option<Qc>,
+    pub roi_rect: Option<[f32; 4]>,
     pub mask_tex: Option<TextureHandle>,
     pub cloud_tex: Option<TextureHandle>,
     pub selected: Option<usize>,
@@ -27,9 +31,7 @@ pub struct ImageState {
 
 impl ImageState {
     pub fn factor(&self) -> f32 {
-        self.scale_file
-            .map(|scale| scale * self.file_per_analysis)
-            .unwrap_or(1.0)
+        self.scale_file.unwrap_or(1.0)
     }
 
     pub fn unit(&self) -> &'static str {
@@ -49,28 +51,35 @@ impl ImageState {
 
         let w = result.width;
         let h = result.height;
-        let mut mask = RgbaImage::new(w, h);
-        for y in 0..h {
-            for x in 0..w {
-                let i = (y * w + x) as usize;
+        let preview = self.texture.size();
+        let pw = preview[0].max(1);
+        let ph = preview[1].max(1);
+        let mut mask = RgbaImage::new(pw as u32, ph as u32);
+        for y in 0..ph {
+            let sy = ((y as f32 + 0.5) / self.preview_scale) as u32;
+            let sy = sy.min(h.saturating_sub(1));
+            for x in 0..pw {
+                let sx = ((x as f32 + 0.5) / self.preview_scale) as u32;
+                let sx = sx.min(w.saturating_sub(1));
+                let i = (sy * w + sx) as usize;
                 if result.mask.get(i).copied().unwrap_or(0) == 0 {
                     continue;
                 }
-                let edge = x == 0
-                    || y == 0
-                    || x == w - 1
-                    || y == h - 1
+                let edge = sx == 0
+                    || sy == 0
+                    || sx == w - 1
+                    || sy == h - 1
                     || result.mask.get(i - 1).copied().unwrap_or(0) == 0
                     || result.mask.get(i + 1).copied().unwrap_or(0) == 0
                     || result.mask.get(i - w as usize).copied().unwrap_or(0) == 0
                     || result.mask.get(i + w as usize).copied().unwrap_or(0) == 0;
                 let alpha = if edge { 195 } else { 82 };
-                mask.put_pixel(x, y, Rgba([255, 186, 76, alpha]));
+                mask.put_pixel(x as u32, y as u32, Rgba([255, 186, 76, alpha]));
             }
         }
         self.mask_tex = Some(ctx.load_texture(
             "mask",
-            ColorImage::from_rgba_unmultiplied([w as usize, h as usize], mask.as_raw()),
+            ColorImage::from_rgba_unmultiplied([pw, ph], mask.as_raw()),
             TextureOptions::LINEAR,
         ));
 
@@ -110,6 +119,7 @@ impl ImageState {
         show_cloud: bool,
         show_ids: bool,
         status: &str,
+        blind: bool,
     ) {
         let stage_bg = Color32::from_rgb(12, 17, 16);
         Frame::none().fill(stage_bg).show(ui, |ui| {
@@ -117,17 +127,17 @@ impl ImageState {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(&self.name)
+                    RichText::new(if blind { "Bild (blind)" } else { &self.name })
                         .strong()
                         .color(Color32::from_rgb(226, 232, 224)),
                 );
                 ui.label(
                     RichText::new(format!(
-                        "{} × {} px · Original {} × {} px",
-                        self.image.width(),
-                        self.image.height(),
+                        "{} × {} px · Vorschau {} × {} px",
                         self.original.0,
-                        self.original.1
+                        self.original.1,
+                        self.image.width(),
+                        self.image.height()
                     ))
                     .monospace()
                     .small()
@@ -141,13 +151,15 @@ impl ImageState {
 
             let available = ui.available_size();
             let stage_height = (available.y * 0.62).clamp(300.0, 660.0);
-            let fit = ((available.x - 8.0) / self.image.width() as f32)
-                .min((stage_height - 8.0) / self.image.height() as f32)
+            let preview = self.texture.size();
+            let fit = ((available.x - 8.0) / preview[0] as f32)
+                .min((stage_height - 8.0) / preview[1] as f32)
                 .max(0.02);
             let scale = fit * zoom;
+            let to_screen = scale * self.preview_scale;
             let size = egui::vec2(
-                self.image.width() as f32 * scale,
-                self.image.height() as f32 * scale,
+                preview[0] as f32 * scale,
+                preview[1] as f32 * scale,
             );
 
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -171,9 +183,20 @@ impl ImageState {
                         }
                     }
 
+                    if let Some(roi) = self.roi_rect {
+                        let min = rect.min + egui::vec2(roi[0] * to_screen, roi[1] * to_screen);
+                        let max = rect.min
+                            + egui::vec2((roi[0] + roi[2]) * to_screen, (roi[1] + roi[3]) * to_screen);
+                        painter.rect_stroke(
+                            Rect::from_min_max(min, max),
+                            egui::Rounding::same(2.0),
+                            Stroke::new(2.0_f32, Color32::from_rgb(125, 236, 255)),
+                        );
+                    }
+
                     for blob in blobs {
-                        let center = rect.min + egui::vec2(blob.cx * scale, blob.cy * scale);
-                        let radius = (blob.d_eq * 0.5 * scale).max(2.0);
+                        let center = rect.min + egui::vec2(blob.cx * to_screen, blob.cy * to_screen);
+                        let radius = (blob.d_eq * 0.5 * to_screen).max(2.0);
                         let selected = self.selected == Some(blob.id);
                         let color = if selected {
                             Color32::from_rgb(255, 240, 200)
@@ -193,7 +216,7 @@ impl ImageState {
 
                     if show_ids && blobs.len() <= 200 {
                         for blob in blobs {
-                            let center = rect.min + egui::vec2(blob.cx * scale, blob.cy * scale);
+                            let center = rect.min + egui::vec2(blob.cx * to_screen, blob.cy * to_screen);
                             painter.text(
                                 center,
                                 Align2::CENTER_CENTER,
@@ -206,8 +229,8 @@ impl ImageState {
 
                     if let Some(selected) = self.selected {
                         if let Some(blob) = blobs.iter().find(|blob| blob.id == selected) {
-                            let center = rect.min + egui::vec2(blob.cx * scale, blob.cy * scale);
-                            let radius = (blob.d_eq * 0.5 * scale).max(3.0);
+                            let center = rect.min + egui::vec2(blob.cx * to_screen, blob.cy * to_screen);
+                            let radius = (blob.d_eq * 0.5 * to_screen).max(3.0);
                             painter.circle_filled(
                                 center,
                                 radius,
@@ -248,14 +271,14 @@ impl ImageState {
 
                     if !self.calib_points.is_empty() {
                         for point in &self.calib_points {
-                            let screen = rect.min + egui::vec2(point.x * scale, point.y * scale);
+                            let screen = rect.min + egui::vec2(point.x * to_screen, point.y * to_screen);
                             painter.circle_filled(screen, 5.0, Color32::from_rgb(125, 236, 255));
                         }
                         if self.calib_points.len() == 2 {
                             let a = self.calib_points[0];
                             let b = self.calib_points[1];
-                            let screen_a = rect.min + egui::vec2(a.x * scale, a.y * scale);
-                            let screen_b = rect.min + egui::vec2(b.x * scale, b.y * scale);
+                            let screen_a = rect.min + egui::vec2(a.x * to_screen, a.y * to_screen);
+                            let screen_b = rect.min + egui::vec2(b.x * to_screen, b.y * to_screen);
                             painter.line_segment(
                                 [screen_a, screen_b],
                                 Stroke::new(2.0_f32, Color32::from_rgb(125, 236, 255)),
@@ -275,8 +298,8 @@ impl ImageState {
                     if response.clicked() {
                         if let Some(pointer) = response.interact_pointer_pos() {
                             let point = egui::pos2(
-                                (pointer.x - rect.left()) / scale,
-                                (pointer.y - rect.top()) / scale,
+                                (pointer.x - rect.left()) / to_screen,
+                                (pointer.y - rect.top()) / to_screen,
                             );
                             if self.calibrating {
                                 if self.calib_points.len() >= 2 {

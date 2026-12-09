@@ -82,6 +82,34 @@ fn main() {
             image.width(),
             image.height()
         );
+        let fiji_params = Params {
+            min_d: 0.0,
+            max_d: 100_000.0,
+            min_round: 0.0,
+            min_solidity: 0.0,
+            max_aspect: 0.0,
+            split: false,
+            exclude_border: false,
+            ..params.clone()
+        };
+        if let Ok(fiji_like) = analyze(&image, &fiji_params) {
+            let mut fiji_values: Vec<f32> =
+                fiji_like.blobs.iter().map(|blob| blob.d_eq).collect();
+            fiji_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let fiji_mean_area = fiji_like.blobs.iter().map(|blob| blob.area).sum::<f32>()
+                / fiji_like.blobs.len().max(1) as f32;
+            let fiji_coverage = fiji_like.blobs.iter().map(|blob| blob.area).sum::<f32>()
+                / (fiji_like.width * fiji_like.height) as f32
+                * 100.0;
+            println!(
+                "  Fiji-nah (keine Filter, Rand mit): {} Segmente · Fläche {:.1} px² · D_eq Mittel {:.2} px · Median {:.2} px · Bedeckung {:.2} %",
+                fiji_like.blobs.len(),
+                fiji_mean_area,
+                fiji_values.iter().sum::<f32>() / fiji_values.len().max(1) as f32,
+                percentile(&fiji_values, 0.5),
+                fiji_coverage
+            );
+        }
         let stats = image_stats(
             &result.blobs,
             result.width,
