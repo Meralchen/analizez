@@ -1,11 +1,16 @@
 <p align="center">
-  <img src="web/logo.svg" alt="analizez Logo" width="96" height="96">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="web/logo-dark.svg">
+    <img src="web/logo-light.svg" alt="analizez Logo" width="96" height="96">
+  </picture>
 </p>
 
 <h1 align="center">analizez</h1>
 
 <p align="center">
   Fettkugeln und Partikel in Mikroskopbildern finden, messen und verstehen.
+  <br>
+  <strong>Alpha</strong> · automatische Updates
 </p>
 
 <p align="center">
@@ -104,11 +109,13 @@ Die Windows-Dateien können trotzdem als Release gebaut werden.
 Das Projekt hat zwei Teile:
 
 ```text
-web/                 Oberfläche und Bildauswertung (HTML, CSS, JavaScript)
+web/                 Oberfläche, Bildauswertung und helles/dunkles Design
 src-tauri/           Rust: Fenster, Speichern, Update
 legacy/              ursprüngliches Fiji-Makro, unverändert
+VERSION              Alpha-Version (0.a, 0.b, …)
 scripts/gen_icons.py Logo als PNG und ICO
-.github/workflows/   Windows-Release und GitHub Pages
+scripts/next_alpha.py nächste Alpha-Version
+.github/workflows/   Alpha-Release und GitHub Pages
 ```
 
 ### Voraussetzungen
@@ -174,18 +181,30 @@ Das schreibt die Web-Icons und die Windows-Icons. Die GitHub-Workflows führen
 diesen Schritt automatisch aus. Für einen lokalen Build müssen die Icons vorher
 einmal erzeugt werden. Die erzeugten Dateien selbst werden nicht eingecheckt.
 
-## Neue Version veröffentlichen
+## Versionen (Alpha)
 
-1. Die Versionsnummer an **zwei** Stellen erhöhen:
-   - `src-tauri/Cargo.toml`
-   - `src-tauri/tauri.conf.json`
-2. Änderungen auf `main` committen und pushen.
-3. Der Workflow **Release** baut die Windows-App und erstellt automatisch das
-   Release `v<Version>` mit zwei Dateien:
+Die App ist im Alpha-Stadium. Die erste Version ist **Alpha v0.a**. Danach
+zählt der Buchstabe weiter: `v0.b`, … `v0.z`, dann `v1.a`, … `v1.z`, `v2.a` …
+
+Der Workflow **Alpha Release** macht das automatisch:
+
+1. Bei jedem Push auf `main` liest er `VERSION`.
+2. Ist der Tag der aktuellen Version schon vorhanden, erhöht er die Version um
+   den nächsten Buchstaben: a → b … z → nächste Zahl .a.
+3. Er schreibt `VERSION`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`,
+   `src-tauri/src/version.rs` und `web/js/version.js`, committet als Meralchen
+   und schiebt den Commit auf `main`.
+4. Er baut die Windows-App und erstellt das Release `v<Version>` mit den zwei
+   Dateien:
    - `analizez-windows-x86_64.exe` (portable, auch für das Auto-Update)
    - `analizez-windows-x86_64-setup.exe` (Installer)
-4. Ist das Tag schon vorhanden, wird der Build übersprungen. Für eine neue
-   Version also immer die Nummer erhöhen.
+5. Er stößt den Workflow **Web-App** an, damit die Browser-Version dieselbe
+   Nummer bekommt.
+
+Die technische Semver für den Windows-Build wird abgeleitet: `0.a` → `0.1.0`,
+`0.z` → `0.26.0`, `1.a` → `1.1.0`. Die App zeigt und vergleicht die Alpha-Tags
+selbst (`0.a`, `0.b`, …); die portable EXE wird automatisch ersetzt. Die
+ersten Alpha-Releases baut der Workflow aus dem Stand von `main`.
 
 Der Workflow **Web-App** veröffentlicht den Ordner `web/` auf GitHub Pages.
 Bei einem privaten Repository wird dieser Job übersprungen.
@@ -205,6 +224,9 @@ Bei einem privaten Repository wird dieser Job übersprungen.
 Die Idee, das Fiji-Makro und die fachlichen Anforderungen kommen von meiner
 Schwester. Das Projekt wird unter dem GitHub-Konto **Meralchen** veröffentlicht.
 Es wird nicht unter einem Bot- oder Agenten-Konto veröffentlicht.
+
+Die beiden Logo-Versionen (hell und dunkel) liegen als SVG in `web/`. Das
+Programm wählt sie passend zum hellen oder dunklen Design.
 
 Der Code steht unter der [MIT-Lizenz](LICENSE). Das ursprüngliche Makro bleibt
 als Referenz erhalten.

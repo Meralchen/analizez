@@ -45,10 +45,17 @@ is welcome, unnecessary complexity is not.
 
 ## Versions and releases
 
-- The version lives in `src-tauri/Cargo.toml` and
-  `src-tauri/tauri.conf.json`. They must match.
-- A release is created only by pushing a new version to `main`; the workflow
-  creates tag `v<version>` and the Windows assets.
+- The app uses an alpha sequence. `VERSION` is the source of the public
+  version: `0.a`, `0.b`, … `0.z`, `1.a`, … Do not edit the version by hand.
+- The workflow `.github/workflows/alpha.yml` runs on every push to `main`.
+  If tag `v<VERSION>` exists, it advances to the next alpha version, writes
+  `VERSION`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`,
+  `src-tauri/src/version.rs` and `web/js/version.js`, commits as Meralchen and
+  pushes. Then it builds the Windows assets and creates the release.
+- The Windows semver is derived from the alpha version: `0.a` → `0.1.0`,
+  `0.z` → `0.26.0`, `1.a` → `1.1.0`. Cargo and Tauri must match.
+- The app displays and compares alpha versions. `src-tauri/src/lib.rs` must
+  read `ALPHA_VERSION` and compare tags `v0.a`/`v0.b` by number and letter.
 - The portable asset name is part of the updater contract:
   `analizez-windows-x86_64.exe`. Do not rename it without updating
   `src-tauri/src/lib.rs`.
@@ -59,11 +66,14 @@ is welcome, unnecessary complexity is not.
 
 ## Checks before calling work done
 
-- `node --check web/js/app.js` (and the other web modules)
-- `python3 -m json.tool src-tauri/tauri.conf.json`
+- `node --check web/js/app.js web/js/chrome.js web/js/version.js`
+  (and the other web modules)
+- `python3 -m json.tool src-tauri/tauri.conf.json web/manifest.json`
+- `python3 scripts/next_alpha.py 0.a` → `0.b`; `0.z` → `1.a`
 - `cd src-tauri && cargo check` when a Rust toolchain is available
 - open the web app, load the demo image, confirm detection and both exports
-- for a Windows change, confirm the GitHub Actions release build passes
+- check the logo in light and dark mode; the version badge must say `Alpha`
+- for a Windows change, confirm the GitHub Actions alpha build passes
 
 Do not claim a Windows build or an update works if it was not built or tried.
 
