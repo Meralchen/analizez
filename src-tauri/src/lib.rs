@@ -1,5 +1,8 @@
+mod version;
+
 use serde::Serialize;
 use std::time::Duration;
+use version::ALPHA_VERSION;
 
 const REPO: &str = "Meralchen/analizez";
 const LATEST_RELEASE: &str = "https://api.github.com/repos/Meralchen/analizez/releases/latest";
@@ -24,7 +27,7 @@ struct UpdateInfo {
 fn app_info() -> AppInfo {
     AppInfo {
         name: "analizez",
-        version: env!("CARGO_PKG_VERSION"),
+        version: ALPHA_VERSION,
         repo: REPO,
     }
 }
@@ -56,6 +59,18 @@ fn save_file(name: String, bytes: Vec<u8>) -> Result<String, String> {
 
     std::fs::write(&path, bytes).map_err(|error| format!("Speichern fehlgeschlagen: {error}"))?;
     Ok(path.to_string_lossy().to_string())
+}
+
+fn alpha_parts(value: &str) -> Option<(u32, char)> {
+    let value = value.strip_prefix('v').unwrap_or(value);
+    let (number, letter) = value.split_once('.')?;
+    let number = number.parse::<u32>().ok()?;
+    let mut chars = letter.chars();
+    let letter = chars.next()?;
+    if chars.next().is_some() || !letter.is_ascii_lowercase() {
+        return None;
+    }
+    Some((number, letter))
 }
 
 #[tauri::command]
@@ -90,11 +105,11 @@ fn check_update() -> Result<Option<UpdateInfo>, String> {
 
     let tag = json["tag_name"].as_str().unwrap_or_default().to_string();
     let version = tag.trim_start_matches('v').to_string();
-    let current = semver::Version::parse(env!("CARGO_PKG_VERSION"))
-        .map_err(|_| "Die eigene Versionsnummer ist ungültig.".to_string())?;
-    let latest = match semver::Version::parse(&version) {
-        Ok(value) => value,
-        Err(_) => return Ok(None),
+    let current = alpha_parts(ALPHA_VERSION)
+        .ok_or_else(|| "Die eigene Alpha-Version ist ungültig.".to_string())?;
+    let latest = match alpha_parts(&version) {
+        Some(value) => value,
+        None => return Ok(None),
     };
 
     if latest <= current {
