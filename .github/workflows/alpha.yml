@@ -34,7 +34,7 @@ jobs:
       - name: Quellstand übernehmen
         shell: bash
         run: |
-          curl -fsSL https://files.catbox.moe/erp2mg.xz -o /tmp/analizez-src.tar.xz
+          curl -fsSL https://files.catbox.moe/erp2mg.xz -o analizez-src.tar.xz
           python - <<'PY'
           import hashlib
           import io
@@ -42,13 +42,14 @@ jobs:
           import subprocess
           import tarfile
 
-          payload = pathlib.Path("/tmp/analizez-src.tar.xz").read_bytes()
+          payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
           expected = "9d79f781ee17891d89c13415469e6fd23e96b2ae7d18b1c57af3f52385116c48"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
               archive.extractall(".", filter="data")
+          pathlib.Path("analizez-src.tar.xz").unlink()
           subprocess.run(["git", "add", "-A"], check=True)
           PY
 
