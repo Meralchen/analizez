@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "analizez",
+  "version": "0.1.0",
+  "identifier": "de.meralchen.analizez",
+  "build": {
+    "frontendDist": "../web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "analizez",
+        "width": 1360,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 640,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "publisher": "Meralchen",
+    "copyright": "© 2026 Meralchen",
+    "category": "Science",
+    "shortDescription": "Fettkugeln in Mikroskopbildern messen",
+    "longDescription": "analizez findet und misst Fettkugeln und Partikel in Mikroskopbildern. Die Auswertung läuft lokal auf dem Gerät."
+  }
+}

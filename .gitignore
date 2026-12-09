@@ -2,6 +2,8 @@ node_modules/
 src-tauri/target/
 src-tauri/gen/
 dist/
+web/icons/
+src-tauri/icons/
 __pycache__/
 *.pyc
 .DS_Store
