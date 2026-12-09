@@ -1,0 +1,258 @@
+//! Short PDF report with the control image, settings and key numbers.
+
+use analizez_core::{Blob, ImageStats, Params};
+use image::{Rgb, RgbImage, Rgba, RgbaImage};
+use std::io::Write;
+use std::path::Path;
+
+pub fn pdf(
+    path: &Path,
+    image_name: &str,
+    image: &RgbaImage,
+    blobs: &[Blob],
+    stats: &ImageStats,
+    params: &Params,
+    factor: f32,
+) -> Result<(), String> {
+    let overlay = overlay(image, blobs);
+    let scaled = fit(&overlay, 1000, 700);
+    let (width, height) = scaled.dimensions();
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88);
+    encoder
+        .encode_image(&image::DynamicImage::ImageRgb8(scaled))
+        .map_err(|error| format!("JPEG für PDF fehlgeschlagen: {error}"))?;
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("analizez – Auswertungsbericht".to_string());
+    lines.push(format!("Bild: {image_name}"));
+    lines.push(format!(
+        "Bildgröße: {} × {} px",
+        image.width(),
+        image.height()
+    ));
+    if factor != 1.0 {
+        lines.push(format!("Maßstab: {:.5} µm pro Analyse-Pixel", factor));
+    } else {
+        lines.push("Maßstab: nicht gesetzt (Angaben in Pixel)".to_string());
+    }
+    lines.push(format!(
+        "Schwelle: {} Offset | Polarität: {:?} | Kanal: {:?}",
+        params.threshold_offset, params.polarity, params.channel
+    ));
+    lines.push(format!(
+        "Filter: min Ø {:.1} px, max Ø {:.1} px, Rundheit {:.2}, Solidität {:.2}",
+        params.min_d, params.max_d, params.min_round, params.min_solidity
+    ));
+    lines.push(String::new());
+    lines.push(format!("Objekte: {}", stats.count));
+    lines.push(format!(
+        "Durchmesser: Mittel {:.2} | Median {:.2} | SD {:.2} | CV {:.1} %",
+        stats.mean_d * factor,
+        stats.median_d * factor,
+        stats.sd_d * factor,
+        stats.cv_percent
+    ));
+    lines.push(format!(
+        "D10 {:.2} | D50 {:.2} | D90 {:.2}",
+        stats.d10 * factor,
+        stats.d50 * factor,
+        stats.d90 * factor
+    ));
+    lines.push(format!(
+        "Bedeckung: {:.2} % | Dichte: {:.1} pro mm²",
+        stats.coverage_percent, stats.density_per_mm2
+    ));
+    lines.push(String::new());
+    lines.push(
+        "Das Programm misst Kandidaten. Es stellt keine biologische oder medizinische"
+            .to_string(),
+    );
+    lines.push(
+        "Diagnose. Die Erkennung muss am Kontrollbild geprüft werden.".to_string(),
+    );
+
+    let mut content = String::new();
+    content.push_str("q\n");
+    let draw_w = 500.0f32;
+    let draw_h = draw_w * height as f32 / width as f32;
+    let image_y = 380.0 - draw_h.min(300.0) + 20.0;
+    let shown_h = draw_h.min(300.0);
+    let shown_w = shown_h * width as f32 / height as f32;
+    let image_x = (595.0 - shown_w) / 2.0;
+    content.push_str(&format!(
+        "{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im1 Do\nQ\n",
+        shown_w, shown_h, image_x, image_y.max(40.0)
+    ));
+
+    let mut y = 810.0;
+    for line in &lines {
+        if line.is_empty() {
+            y -= 8.0;
+            continue;
+        }
+        content.push_str(&format!(
+            "BT /F1 10 Tf 1 0 0 1 47 {:.2} Tm ({}) Tj ET\n",
+            y,
+            escape(line)
+        ));
+        y -= 14.0;
+    }
+
+    let objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        {
+            let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+            stream.extend_from_slice(content.as_bytes());
+            stream.extend_from_slice(b"endstream");
+            stream
+        },
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        {
+            let mut image_obj = format!(
+                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                width,
+                height,
+                jpeg.len()
+            )
+            .into_bytes();
+            image_obj.extend_from_slice(&jpeg);
+            image_obj.extend_from_slice(b"\nendstream");
+            image_obj
+        },
+    ];
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+    let mut offsets = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        writeln!(out, "{} 0 obj", index + 1).map_err(|error| error.to_string())?;
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    writeln!(out, "xref\n0 {}\n0000000000 65535 f ", objects.len() + 1)
+        .map_err(|error| error.to_string())?;
+    for offset in &offsets {
+        writeln!(out, "{:010} 00000 n ", offset).map_err(|error| error.to_string())?;
+    }
+    writeln!(
+        out,
+        "trailer << /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF",
+        objects.len() + 1,
+        xref
+    )
+    .map_err(|error| error.to_string())?;
+
+    std::fs::write(path, out).map_err(|error| format!("PDF schreiben fehlgeschlagen: {error}"))
+}
+
+fn overlay(image: &RgbaImage, blobs: &[Blob]) -> RgbImage {
+    let mut out = image.clone();
+    for blob in blobs {
+        draw_circle(
+            &mut out,
+            blob.cx,
+            blob.cy,
+            (blob.d_eq * 0.5).max(2.0),
+            Rgba([255, 178, 72, 255]),
+        );
+    }
+    let mut rgb = RgbImage::new(out.width(), out.height());
+    for (x, y, pixel) in out.enumerate_pixels() {
+        rgb.put_pixel(x, y, Rgb([pixel[0], pixel[1], pixel[2]]));
+    }
+    rgb
+}
+
+fn fit(image: &RgbImage, max_w: u32, max_h: u32) -> RgbImage {
+    let scale = (max_w as f32 / image.width() as f32)
+        .min(max_h as f32 / image.height() as f32)
+        .min(1.0);
+    if scale >= 1.0 {
+        return image.clone();
+    }
+    image::imageops::resize(
+        image,
+        (image.width() as f32 * scale) as u32,
+        (image.height() as f32 * scale) as u32,
+        image::imageops::FilterType::Triangle,
+    )
+}
+
+fn draw_circle(image: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: Rgba<u8>) {
+    let steps = ((radius * 8.0) as usize).max(48);
+    let width = image.width() as i32;
+    let height = image.height() as i32;
+    for step in 0..steps {
+        let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
+        for offset in 0..2 {
+            let r = radius - offset as f32;
+            let x = (cx + r * angle.cos()).round() as i32;
+            let y = (cy + r * angle.sin()).round() as i32;
+            if x >= 0 && y >= 0 && x < width && y < height {
+                image.put_pixel(x as u32, y as u32, color);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_a_valid_pdf_header() {
+        let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
+        let stats = ImageStats::default();
+        let path = std::env::temp_dir().join(format!(
+            "analizez-report-{}.pdf",
+            std::process::id()
+        ));
+        pdf(
+            &path,
+            "test.png",
+            &image,
+            &[],
+            &stats,
+            &Params::default(),
+            1.0,
+        )
+        .expect("pdf");
+        let data = std::fs::read(&path).expect("read pdf");
+        assert!(data.starts_with(b"%PDF-1.4"));
+        assert!(data.ends_with(b"%%EOF\n"));
+        assert!(data.windows(4).any(|window| window == b"xref"));
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        match character {
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\\' => out.push_str("\\\\"),
+            'ä' => out.push('\u{E4}'),
+            'ö' => out.push('\u{F6}'),
+            'ü' => out.push('\u{FC}'),
+            'Ä' => out.push('\u{C4}'),
+            'Ö' => out.push('\u{D6}'),
+            'Ü' => out.push('\u{DC}'),
+            'ß' => out.push('\u{DF}'),
+            'µ' => out.push('\u{B5}'),
+            '×' => out.push('\u{D7}'),
+            'Ø' => out.push('\u{D8}'),
+            '·' => out.push('\u{B7}'),
+            '–' => out.push('\u{96}'),
+            '→' => out.push('>'),
+            character if character.is_ascii() => out.push(character),
+            _ => out.push('?'),
+        }
+    }
+    out
+}

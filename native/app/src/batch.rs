@@ -1,0 +1,265 @@
+//! Folder batch processing with progress and cancel.
+
+use crate::protocol::Protocol;
+use analizez_core::{analyze_with_intensity, image_stats, Blob};
+use image::RgbaImage;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub enum BatchEvent {
+    Progress {
+        done: usize,
+        total: usize,
+        name: String,
+    },
+    Finished(BatchSummary),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BatchSummary {
+    pub images: usize,
+    pub objects: usize,
+    pub failed: Vec<String>,
+    pub cancelled: bool,
+    pub folder: PathBuf,
+}
+
+pub struct BatchHandle {
+    pub rx: Receiver<BatchEvent>,
+    pub cancel: Arc<AtomicBool>,
+    pub total: usize,
+    pub done: usize,
+    pub current: String,
+    pub finished: bool,
+}
+
+impl BatchHandle {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn poll(&mut self) -> Option<BatchEvent> {
+        let mut last = None;
+        loop {
+            match self.rx.try_recv() {
+                Ok(event) => {
+                    match &event {
+                        BatchEvent::Progress { done, name, .. } => {
+                            self.done = *done;
+                            self.current = name.clone();
+                        }
+                        BatchEvent::Finished(_) | BatchEvent::Failed(_) => {
+                            self.finished = true;
+                        }
+                    }
+                    last = Some(event);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.finished = true;
+                    break;
+                }
+            }
+        }
+        last
+    }
+}
+
+pub fn start(folder: &Path, protocol: Protocol) -> Result<BatchHandle, String> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
+        .map_err(|error| format!("Ordner nicht lesbar: {error}"))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .map(|value| {
+                        matches!(
+                            value.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp"
+                        )
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err("Keine Bilddateien im Ordner gefunden.".to_string());
+    }
+
+    let total = files.len();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread_cancel = cancel.clone();
+    let folder_owned = folder.to_path_buf();
+
+    std::thread::spawn(move || {
+        let summary = run(files, &folder_owned, protocol, &thread_cancel, &tx);
+        match summary {
+            Ok(summary) => {
+                let _ = tx.send(BatchEvent::Finished(summary));
+            }
+            Err(error) => {
+                let _ = tx.send(BatchEvent::Failed(error));
+            }
+        }
+    });
+
+    Ok(BatchHandle {
+        rx,
+        cancel,
+        total,
+        done: 0,
+        current: String::new(),
+        finished: false,
+    })
+}
+
+fn run(
+    files: Vec<PathBuf>,
+    folder: &Path,
+    protocol: Protocol,
+    cancel: &AtomicBool,
+    tx: &Sender<BatchEvent>,
+) -> Result<BatchSummary, String> {
+    let mut summary = BatchSummary {
+        folder: folder.to_path_buf(),
+        ..Default::default()
+    };
+    let mut object_rows = String::from(
+        "\u{FEFF}Bild;Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Schaetzung\r\n",
+    );
+    let mut image_rows = String::from(
+        "\u{FEFF}Bild;Anzahl;Mittelwert;Median;SD;CV_Prozent;D10;D50;D90;Bedeckung_Prozent;Dichte_pro_mm2\r\n",
+    );
+
+    for (index, path) in files.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            summary.cancelled = true;
+            break;
+        }
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("Bild")
+            .to_string();
+        let _ = tx.send(BatchEvent::Progress {
+            done: index,
+            total: files.len(),
+            name: name.clone(),
+        });
+
+        let loaded = match load(path) {
+            Ok(value) => value,
+            Err(error) => {
+                summary.failed.push(format!("{name}: {error}"));
+                continue;
+            }
+        };
+        let (image, intensity) = loaded;
+        let factor = protocol
+            .scale_um_per_px
+            .map(|scale| 1.0 / scale)
+            .unwrap_or(1.0);
+        let result = match analyze_with_intensity(&image, intensity.as_deref(), &protocol.params) {
+            Ok(result) => result,
+            Err(error) => {
+                summary.failed.push(format!("{name}: {error}"));
+                continue;
+            }
+        };
+        let stats = image_stats(
+            &result.blobs,
+            result.width,
+            result.height,
+            protocol.scale_um_per_px,
+        );
+        summary.images += 1;
+        summary.objects += result.blobs.len();
+
+        image_rows.push_str(&format!(
+            "{};{};{};{};{};{};{};{};{};{};{}\r\n",
+            csv(&name),
+            stats.count,
+            num(stats.mean_d, 3),
+            num(stats.median_d, 3),
+            num(stats.sd_d, 3),
+            num(stats.cv_percent, 2),
+            num(stats.d10, 3),
+            num(stats.d50, 3),
+            num(stats.d90, 3),
+            num(stats.coverage_percent, 2),
+            num(stats.density_per_mm2, 1),
+        ));
+        for blob in &result.blobs {
+            object_rows.push_str(&blob_row(&name, blob, factor));
+        }
+    }
+
+    if !summary.cancelled {
+        std::fs::write(folder.join("analizez_objekte.csv"), object_rows)
+            .map_err(|error| format!("CSV schreiben fehlgeschlagen: {error}"))?;
+        std::fs::write(folder.join("analizez_bilder.csv"), image_rows)
+            .map_err(|error| format!("CSV schreiben fehlgeschlagen: {error}"))?;
+    }
+    let _ = tx.send(BatchEvent::Progress {
+        done: files.len(),
+        total: files.len(),
+        name: String::new(),
+    });
+    Ok(summary)
+}
+
+fn load(path: &Path) -> Result<(RgbaImage, Option<Vec<f32>>), String> {
+    let dynamic = image::open(path).map_err(|error| format!("Bild nicht lesbar: {error}"))?;
+    let intensity = match &dynamic {
+        image::DynamicImage::ImageLuma16(buffer) => {
+            Some(buffer.pixels().map(|pixel| pixel.0[0] as f32).collect())
+        }
+        image::DynamicImage::ImageLuma8(buffer) => {
+            Some(buffer.pixels().map(|pixel| pixel.0[0] as f32).collect())
+        }
+        _ => None,
+    };
+    Ok((dynamic.to_rgba8(), intensity))
+}
+
+fn blob_row(name: &str, blob: &Blob, factor: f32) -> String {
+    format!(
+        "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
+        csv(name),
+        blob.id,
+        num(blob.cx * factor, 2),
+        num(blob.cy * factor, 2),
+        num(blob.d_eq * factor, 3),
+        num(blob.feret_min * factor, 3),
+        num(blob.feret_max * factor, 3),
+        num(blob.perimeter * factor, 3),
+        num(blob.area * factor * factor, 1),
+        num(blob.roundness, 3),
+        num(blob.solidity, 3),
+        num(blob.aspect, 3),
+        num(blob.mean_intensity, 2),
+        num(blob.max_intensity, 2),
+        num(blob.integrated_intensity, 1),
+        blob.group,
+        if blob.estimated { 1 } else { 0 },
+    )
+}
+
+fn num(value: f32, digits: usize) -> String {
+    if value.is_finite() {
+        format!("{value:.digits$}").replace('.', ",")
+    } else {
+        String::new()
+    }
+}
+
+fn csv(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}

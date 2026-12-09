@@ -5,8 +5,12 @@
 
 mod ai;
 mod app;
+mod batch;
 mod export;
 mod image_view;
+mod import;
+mod protocol;
+mod report;
 mod update;
 
 use eframe::egui;

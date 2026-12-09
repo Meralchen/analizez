@@ -1,11 +1,18 @@
 use crate::ai::AiPanel;
+use crate::batch::{self, BatchEvent};
 use crate::export;
 use crate::image_view::ImageState;
+use crate::import;
+use crate::protocol::Protocol;
+use crate::report;
 use crate::update::UpdateChecker;
-use analizez_core::{Blob, Channel, CloudStats, Params, Polarity};
+use analizez_core::{
+    colocalization, image_stats, protein_stats, Blob, Channel, CloudStats, ColocStats, ImageStats,
+    Params, Polarity, ProteinStats,
+};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, RichText, ScrollArea, Sense, Ui};
 use std::cmp::Ordering;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) const ALPHA: &str = include_str!("../../../VERSION");
 pub(crate) fn alpha() -> &'static str {
@@ -37,6 +44,19 @@ pub struct App {
     show_ids: bool,
     zoom: f32,
     update: UpdateChecker,
+    source_path: Option<PathBuf>,
+    page: usize,
+    pages: usize,
+    protein_channel: Channel,
+    protein_threshold: f32,
+    protein: Option<ProteinStats>,
+    coloc_a: Channel,
+    coloc_b: Channel,
+    coloc_threshold_a: f32,
+    coloc_threshold_b: f32,
+    coloc: Option<ColocStats>,
+    batch: Option<batch::BatchHandle>,
+    batch_message: String,
 }
 
 impl App {
@@ -64,6 +84,19 @@ impl App {
             show_ids: false,
             zoom: 100.0,
             update: UpdateChecker::new(),
+            source_path: None,
+            page: 0,
+            pages: 1,
+            protein_channel: Channel::Green,
+            protein_threshold: 1.5,
+            protein: None,
+            coloc_a: Channel::Green,
+            coloc_b: Channel::Red,
+            coloc_threshold_a: 20.0,
+            coloc_threshold_b: 20.0,
+            coloc: None,
+            batch: None,
+            batch_message: String::new(),
         };
         app.apply_theme(&cc.egui_ctx);
         app.update.start(alpha(), &cc.egui_ctx);
@@ -169,6 +202,30 @@ impl App {
                             }
                             if let Some(image) = &self.image {
                                 ui.label(RichText::new(&image.name).small().weak());
+                            }
+                            if self.pages > 1 {
+                                let mut page = self.page + 1;
+                                if ui
+                                    .add(
+                                        egui::Slider::new(&mut page, 1..=self.pages)
+                                            .text("Ebene"),
+                                    )
+                                    .on_hover_text("Z-Stapel oder Kanal: eine Ebene auswählen")
+                                    .changed()
+                                {
+                                    self.page = page.saturating_sub(1);
+                                    self.reload_page(ctx);
+                                }
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} Ebenen · Ebene {} von {}",
+                                        self.pages,
+                                        self.page + 1,
+                                        self.pages
+                                    ))
+                                    .small()
+                                    .weak(),
+                                );
                             }
                         }
 
@@ -393,6 +450,29 @@ impl App {
                                     .text("Rundheit")
                                     .max_decimals(2),
                             )
+                            .on_hover_text("1 = Kreis; kleinere Werte lassen unregelmäßige Objekte zu")
+                            .changed()
+                        {
+                            rerun = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.params.min_solidity, 0.0..=1.0)
+                                    .text("Solidität")
+                                    .max_decimals(2),
+                            )
+                            .on_hover_text("Fläche geteilt durch die Fläche der konvexen Hülle; 1 = kompakt")
+                            .changed()
+                        {
+                            rerun = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut self.params.max_aspect, 0.0..=8.0)
+                                    .text("Max. Seitenverhältnis (0 = aus)")
+                                    .max_decimals(1),
+                            )
+                            .on_hover_text("Feret max geteilt durch Feret min; kleine Werte fordern runde Objekte")
                             .changed()
                         {
                             rerun = true;
@@ -451,6 +531,10 @@ impl App {
                         if rerun {
                             self.run_analysis(ctx);
                         }
+
+                        self.protein_ui(ui);
+                        self.batch_ui(ui);
+                        self.protocol_ui(ui, ctx);
 
                         ui.separator();
                         section_title(ui, "ANSICHT");
@@ -558,66 +642,99 @@ impl App {
         } else {
             None
         };
-        let displayed: Vec<Blob> = match &scores {
-            Some(scores) => result
-                .blobs
+        image.ai_flags = match &scores {
+            Some(scores) => scores
                 .iter()
-                .enumerate()
-                .filter(|(index, _)| {
-                    scores.get(*index).copied().unwrap_or(1.0) >= self.ai.threshold
-                })
-                .map(|(_, blob)| blob.clone())
+                .map(|score| *score >= self.ai.threshold)
                 .collect(),
-            None => result.blobs.clone(),
+            None => Vec::new(),
         };
-        let filtered = scores.is_some() && displayed.len() != result.blobs.len();
         if let Some(selected) = image.selected {
-            if !displayed.iter().any(|blob| blob.id == selected) {
+            if !result.blobs.iter().any(|blob| blob.id == selected) {
                 image.selected = None;
             }
         }
 
         image.stage(
             ui,
-            &displayed,
+            &result.blobs,
             self.zoom / 100.0,
             self.show_mask,
             self.show_cloud,
             self.show_ids,
             &self.status,
         );
-        if filtered {
+        if let Some(scores) = &scores {
+            let accepted = image.ai_flags.iter().filter(|value| **value).count();
             ui.label(
                 RichText::new(format!(
-                    "KI-Filter: {} von {} Kandidaten",
-                    displayed.len(),
+                    "KI-Vergleich: {accepted} von {} Kandidaten akzeptiert · grün = akzeptiert, rot = vom Modell verworfen",
                     result.blobs.len()
                 ))
                 .small()
                 .color(Color32::from_rgb(16, 185, 129)),
             );
+            let _ = scores;
         }
 
         ui.add_space(10.0);
         let factor = image.factor();
         let unit = image.unit();
-        let coverage = if result.mask.is_empty() {
-            0.0
-        } else {
-            result.mask.iter().filter(|value| **value != 0).count() as f32
-                / (result.width * result.height) as f32
-                * 100.0
-        };
-        let cloud = analizez_core::cloud_stats(&displayed, result.width, result.height);
-        let uniformity = analizez_core::uniformity(&displayed, result.width, result.height);
-        render_results(ui, &displayed, &cloud, uniformity, coverage, factor, unit);
+        let summaries = image_stats(
+            &result.blobs,
+            result.width,
+            result.height,
+            image
+                .scale_file
+                .map(|scale| scale * image.file_per_analysis),
+        );
+        let cloud = analizez_core::cloud_stats(&result.blobs, result.width, result.height);
+        let uniformity = analizez_core::uniformity(&result.blobs, result.width, result.height);
+        render_results(
+            ui,
+            &result.blobs,
+            &summaries,
+            &cloud,
+            uniformity,
+            factor,
+            unit,
+        );
+
+        let protein = self.protein.clone();
+        let coloc = self.coloc.clone();
+        if protein.is_some() || coloc.is_some() {
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if let Some(protein) = &protein {
+                    metric(
+                        ui,
+                        "Protein Verhältnis",
+                        &fmt_de(protein.ratio, 2),
+                        "×",
+                    );
+                    metric(
+                        ui,
+                        "Positive Tröpfchen",
+                        &fmt_de(protein.positive_fraction * 100.0, 1),
+                        "%",
+                    );
+                }
+                if let Some(coloc) = &coloc {
+                    metric(ui, "Pearson", &fmt_de(coloc.pearson, 3), "");
+                    metric(ui, "Manders M1", &fmt_de(coloc.manders_m1, 2), "");
+                    metric(ui, "Manders M2", &fmt_de(coloc.manders_m2, 2), "");
+                    metric(ui, "Overlap", &fmt_de(coloc.overlap, 3), "");
+                }
+            });
+        }
 
         ui.add_space(8.0);
         let base = base_name(&image.name);
-        ui.horizontal(|ui| {
+        let params = self.params.clone();
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    !displayed.is_empty(),
+                    !result.blobs.is_empty(),
                     egui::Button::new("Messwerte als CSV"),
                 )
                 .clicked()
@@ -627,7 +744,19 @@ impl App {
                     .add_filter("CSV-Tabelle", &["csv"])
                     .save_file()
                 {
-                    match export::csv(&path, &displayed, factor, unit) {
+                    match export::csv(&path, &result.blobs, factor, unit) {
+                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
+                        Err(error) => self.status = error,
+                    }
+                }
+            }
+            if ui.button("Kennzahlen als CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(format!("{base}_kennzahlen.csv"))
+                    .add_filter("CSV-Tabelle", &["csv"])
+                    .save_file()
+                {
+                    match export::summary_csv(&path, &image.name, &summaries, factor, unit) {
                         Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
                         Err(error) => self.status = error,
                     }
@@ -639,7 +768,27 @@ impl App {
                     .add_filter("PNG-Bild", &["png"])
                     .save_file()
                 {
-                    match export::png(&path, &image.image, &displayed) {
+                    match export::png(&path, &image.image, &result.blobs) {
+                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
+                        Err(error) => self.status = error,
+                    }
+                }
+            }
+            if ui.button("PDF-Bericht").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(format!("{base}_bericht.pdf"))
+                    .add_filter("PDF", &["pdf"])
+                    .save_file()
+                {
+                    match report::pdf(
+                        &path,
+                        &image.name,
+                        &image.image,
+                        &result.blobs,
+                        &summaries,
+                        &params,
+                        factor,
+                    ) {
                         Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
                         Err(error) => self.status = error,
                     }
@@ -682,7 +831,12 @@ impl App {
         let Some(image) = self.image.as_mut() else {
             return;
         };
-        match analizez_core::analyze(&image.image, &self.params) {
+        let intensity = if self.params.channel == Channel::Luma {
+            image.intensity.as_deref()
+        } else {
+            None
+        };
+        match analizez_core::analyze_with_intensity(&image.image, intensity, &self.params) {
             Ok(mut result) => {
                 let cloud = analizez_core::cloud_stats(&result.blobs, result.width, result.height);
                 for (index, blob) in result.blobs.iter_mut().enumerate() {
@@ -699,7 +853,10 @@ impl App {
                 let unit = image.unit();
                 image.result = Some(result);
                 image.cloud = Some(cloud);
+                image.ai_flags.clear();
                 image.refresh_textures(ctx);
+                self.protein = None;
+                self.coloc = None;
                 if let Some(selected) = image.selected {
                     if !image
                         .result
@@ -729,6 +886,245 @@ impl App {
         }
     }
 
+    fn protein_ui(&mut self, ui: &mut Ui) {
+        ui.separator();
+        section_title(ui, "PROTEIN & KOLOKALISATION");
+        ui.horizontal(|ui| {
+            ui.label("Protein-Kanal");
+            egui::ComboBox::from_id_salt("protein-channel")
+                .selected_text(channel_label(&self.protein_channel))
+                .show_ui(ui, |ui| {
+                    for (value, label) in channel_choices() {
+                        ui.selectable_value(&mut self.protein_channel, value, label);
+                    }
+                });
+        });
+        ui.add(
+            egui::Slider::new(&mut self.protein_threshold, 1.0..=6.0)
+                .text("Positiv ab Verhältnis")
+                .max_decimals(2),
+        )
+        .on_hover_text("Tröpfchen ist positiv, wenn seine mittlere Intensität mindestens so viel Mal über dem Ring um das Tröpfchen liegt");
+        if ui.button("Protein im Tröpfchen messen").clicked() {
+            self.measure_protein();
+        }
+        if let Some(stats) = self.protein.clone() {
+            ui.label(
+                RichText::new(format!(
+                    "Innen {:.0} · Hintergrund {:.0} · Verhältnis {:.2} · positiv {}/{} ({:.0} %)",
+                    stats.mean_inside,
+                    stats.mean_background,
+                    stats.ratio,
+                    stats.positive_count,
+                    stats.total,
+                    stats.positive_fraction * 100.0
+                ))
+                .small(),
+            );
+        }
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("A");
+            egui::ComboBox::from_id_salt("coloc-a")
+                .selected_text(channel_label(&self.coloc_a))
+                .show_ui(ui, |ui| {
+                    for (value, label) in channel_choices() {
+                        ui.selectable_value(&mut self.coloc_a, value, label);
+                    }
+                });
+            ui.label("B");
+            egui::ComboBox::from_id_salt("coloc-b")
+                .selected_text(channel_label(&self.coloc_b))
+                .show_ui(ui, |ui| {
+                    for (value, label) in channel_choices() {
+                        ui.selectable_value(&mut self.coloc_b, value, label);
+                    }
+                });
+        });
+        ui.add(
+            egui::Slider::new(&mut self.coloc_threshold_a, 0.0..=100.0)
+                .text("Schwelle A")
+                .max_decimals(0),
+        );
+        ui.add(
+            egui::Slider::new(&mut self.coloc_threshold_b, 0.0..=100.0)
+                .text("Schwelle B")
+                .max_decimals(0),
+        );
+        if ui.button("Kolokalisation berechnen").clicked() {
+            self.measure_coloc();
+        }
+        if let Some(stats) = self.coloc.clone() {
+            ui.label(
+                RichText::new(format!(
+                    "Pearson {:.3} · M1 {:.2} · M2 {:.2} · Overlap {:.3}",
+                    stats.pearson, stats.manders_m1, stats.manders_m2, stats.overlap
+                ))
+                .small(),
+            );
+        }
+    }
+
+    fn measure_protein(&mut self) {
+        let Some(image) = &self.image else {
+            return;
+        };
+        let Some(result) = &image.result else {
+            self.status = "Erst analysieren, dann Protein messen.".to_string();
+            return;
+        };
+        let values = channel_values(&image.image, self.protein_channel, image.intensity.as_deref());
+        self.protein = Some(protein_stats(
+            &values,
+            result.width,
+            result.height,
+            &result.blobs,
+            self.protein_threshold,
+        ));
+    }
+
+    fn measure_coloc(&mut self) {
+        let Some(image) = &self.image else {
+            return;
+        };
+        if self.coloc_a == self.coloc_b {
+            self.status = "Bitte zwei verschiedene Kanäle wählen.".to_string();
+            return;
+        }
+        let a = channel_values(&image.image, self.coloc_a, image.intensity.as_deref());
+        let b = channel_values(&image.image, self.coloc_b, image.intensity.as_deref());
+        self.coloc = Some(colocalization(
+            &a,
+            &b,
+            self.coloc_threshold_a,
+            self.coloc_threshold_b,
+        ));
+    }
+
+    fn batch_ui(&mut self, ui: &mut Ui) {
+        ui.separator();
+        section_title(ui, "STAPELVERARBEITUNG");
+        let running = self.batch.as_ref().is_some_and(|handle| !handle.finished);
+        if running {
+            let (done, total, current) = self
+                .batch
+                .as_ref()
+                .map(|handle| (handle.done, handle.total, handle.current.clone()))
+                .unwrap_or((0, 0, String::new()));
+            ui.add(
+                egui::ProgressBar::new(if total > 0 {
+                    done as f32 / total as f32
+                } else {
+                    0.0
+                })
+                .show_percentage()
+                .text(format!("{done}/{total} · {current}")),
+            );
+            if ui.button("Abbrechen").clicked() {
+                if let Some(handle) = &self.batch {
+                    handle.cancel();
+                }
+            }
+        } else if ui
+            .button("Ganzen Ordner auswerten …")
+            .on_hover_text("Alle Bilder im Ordner mit den aktuellen Einstellungen messen")
+            .clicked()
+        {
+            self.start_batch();
+        }
+        if !self.batch_message.is_empty() {
+            ui.label(RichText::new(&self.batch_message).small().weak());
+        }
+    }
+
+    fn start_batch(&mut self) {
+        let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let protocol = self.current_protocol();
+        match batch::start(&folder, protocol) {
+            Ok(handle) => {
+                self.batch = Some(handle);
+                self.batch_message = format!("Starte Ordner: {}", folder.display());
+            }
+            Err(error) => self.batch_message = error,
+        }
+    }
+
+    fn current_protocol(&self) -> Protocol {
+        let mut protocol = Protocol::new(self.params.clone());
+        if let Some(image) = &self.image {
+            protocol.scale_um_per_px = image.scale_file;
+            protocol.scale_source = image.scale_source.clone();
+        }
+        protocol.protein_channel = self.protein_channel;
+        protocol.protein_threshold = self.protein_threshold;
+        protocol.coloc_channel_a = self.coloc_a;
+        protocol.coloc_channel_b = self.coloc_b;
+        protocol.coloc_threshold_a = self.coloc_threshold_a;
+        protocol.coloc_threshold_b = self.coloc_threshold_b;
+        protocol
+    }
+
+    fn protocol_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.separator();
+        section_title(ui, "PROTOKOLL");
+        ui.label(
+            RichText::new("Einstellungen als JSON sichern, damit eine Auswertung reproduzierbar bleibt.")
+                .small()
+                .weak(),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Protokoll speichern …").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name("analizez_protokoll.json")
+                    .add_filter("Protokoll", &["json"])
+                    .save_file()
+                {
+                    match self.current_protocol().save(&path) {
+                        Ok(()) => self.status = format!("Protokoll gespeichert: {}", path.display()),
+                        Err(error) => self.status = error,
+                    }
+                }
+            }
+            if ui.button("Protokoll laden …").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Protokoll", &["json"])
+                    .pick_file()
+                {
+                    match Protocol::load(&path) {
+                        Ok(protocol) => self.apply_protocol(protocol, ctx),
+                        Err(error) => self.status = error,
+                    }
+                }
+            }
+        });
+    }
+
+    fn apply_protocol(&mut self, protocol: Protocol, ctx: &egui::Context) {
+        self.params = protocol.params;
+        self.protein_channel = protocol.protein_channel;
+        self.protein_threshold = protocol.protein_threshold;
+        self.coloc_a = protocol.coloc_channel_a;
+        self.coloc_b = protocol.coloc_channel_b;
+        self.coloc_threshold_a = protocol.coloc_threshold_a;
+        self.coloc_threshold_b = protocol.coloc_threshold_b;
+        self.apply_scale(
+            protocol.scale_um_per_px,
+            if protocol.scale_source.is_empty() {
+                "aus Protokoll"
+            } else {
+                "aus Protokoll"
+            },
+            ctx,
+            false,
+        );
+        self.set_size_fields();
+        self.run_analysis(ctx);
+        self.status = "Protokoll geladen.".to_string();
+    }
+
     fn pick_image(&mut self, ctx: &egui::Context) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("Bilder", &["png", "jpg", "jpeg", "webp", "tif", "tiff"])
@@ -739,20 +1135,21 @@ impl App {
     }
 
     fn load_path(&mut self, ctx: &egui::Context, path: &Path) {
-        let dynamic = match image::open(path) {
-            Ok(dynamic) => dynamic,
+        let loaded = match import::load(path, 0) {
+            Ok(loaded) => loaded,
             Err(error) => {
                 self.status = format!("Bild konnte nicht gelesen werden: {error}");
                 return;
             }
         };
-        let rgba = dynamic.to_rgba8();
+        let rgba = loaded.image;
         let (original_w, original_h) = rgba.dimensions();
         let max_side = 3000u32;
         let scale_down = (max_side as f32 / original_w.max(original_h) as f32).min(1.0);
         let loaded_w = ((original_w as f32 * scale_down).round() as u32).max(1);
         let loaded_h = ((original_h as f32 * scale_down).round() as u32).max(1);
-        let loaded = if loaded_w != original_w || loaded_h != original_h {
+        let resized = loaded_w != original_w || loaded_h != original_h;
+        let image = if resized {
             image::imageops::resize(
                 &rgba,
                 loaded_w,
@@ -762,12 +1159,19 @@ impl App {
         } else {
             rgba
         };
+        let intensity = loaded.intensity.map(|values| {
+            if resized {
+                resize_intensity(&values, original_w, original_h, loaded_w, loaded_h)
+            } else {
+                values
+            }
+        });
         let file_per_analysis = original_w as f32 / loaded_w as f32;
         let texture = ctx.load_texture(
             "image",
             egui::ColorImage::from_rgba_unmultiplied(
                 [loaded_w as usize, loaded_h as usize],
-                loaded.as_raw(),
+                image.as_raw(),
             ),
             egui::TextureOptions::LINEAR,
         );
@@ -780,8 +1184,12 @@ impl App {
         let mut params = Params::default();
         params.min_d = ((original_w as f32 * 0.005).clamp(3.0, 12.0)) / file_per_analysis;
 
+        self.source_path = Some(path.to_path_buf());
+        self.page = 0;
+        self.pages = loaded.pages.max(1);
         self.image = Some(ImageState {
-            image: loaded,
+            image,
+            intensity,
             texture,
             name,
             original: (original_w, original_h),
@@ -794,6 +1202,7 @@ impl App {
             mask_tex: None,
             cloud_tex: None,
             selected: None,
+            ai_flags: Vec::new(),
             calibrating: false,
             calib_points: Vec::new(),
         });
@@ -802,6 +1211,8 @@ impl App {
         self.calib_length.clear();
         self.min_size_text.clear();
         self.max_size_text.clear();
+        self.protein = None;
+        self.coloc = None;
         self.set_size_fields();
         self.status = "Bild geladen. Suche Kügelchen …".to_string();
 
@@ -814,7 +1225,73 @@ impl App {
             })
         }) {
             self.apply_scale(Some(scale), &source, ctx, false);
+        } else if self
+            .image
+            .as_ref()
+            .and_then(|image| image.meta.as_ref())
+            .is_none()
+        {
+            self.apply_scale(None, "kein Maßstab", ctx, false);
         }
+        self.run_analysis(ctx);
+    }
+
+    fn reload_page(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.source_path.clone() else {
+            return;
+        };
+        let loaded = match import::load(&path, self.page) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.status = format!("Ebene konnte nicht gelesen werden: {error}");
+                return;
+            }
+        };
+        let rgba = loaded.image;
+        let (original_w, original_h) = rgba.dimensions();
+        let max_side = 3000u32;
+        let scale_down = (max_side as f32 / original_w.max(original_h) as f32).min(1.0);
+        let loaded_w = ((original_w as f32 * scale_down).round() as u32).max(1);
+        let loaded_h = ((original_h as f32 * scale_down).round() as u32).max(1);
+        let resized = loaded_w != original_w || loaded_h != original_h;
+        let image = if resized {
+            image::imageops::resize(
+                &rgba,
+                loaded_w,
+                loaded_h,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            rgba
+        };
+        let intensity = loaded.intensity.map(|values| {
+            if resized {
+                resize_intensity(&values, original_w, original_h, loaded_w, loaded_h)
+            } else {
+                values
+            }
+        });
+        let texture = ctx.load_texture(
+            "image",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [loaded_w as usize, loaded_h as usize],
+                image.as_raw(),
+            ),
+            egui::TextureOptions::LINEAR,
+        );
+        if let Some(state) = &mut self.image {
+            state.image = image;
+            state.intensity = intensity;
+            state.texture = texture;
+            state.original = (original_w, original_h);
+            state.file_per_analysis = original_w as f32 / loaded_w as f32;
+            state.ai_flags.clear();
+            state.selected = None;
+            state.result = None;
+            state.cloud = None;
+        }
+        self.protein = None;
+        self.coloc = None;
         self.run_analysis(ctx);
     }
 
@@ -831,6 +1308,7 @@ impl App {
         );
         self.image = Some(ImageState {
             image: rgba,
+            intensity: None,
             texture,
             name: "Beispielbild".to_string(),
             original: (width, height),
@@ -843,9 +1321,15 @@ impl App {
             mask_tex: None,
             cloud_tex: None,
             selected: None,
+            ai_flags: Vec::new(),
             calibrating: false,
             calib_points: Vec::new(),
         });
+        self.source_path = None;
+        self.page = 0;
+        self.pages = 1;
+        self.protein = None;
+        self.coloc = None;
         self.params = Params::default();
         self.params.min_d = 5.0;
         self.scale_input = fmt_input(0.45);
@@ -857,6 +1341,11 @@ impl App {
 
     fn clear(&mut self) {
         self.image = None;
+        self.source_path = None;
+        self.pages = 1;
+        self.page = 0;
+        self.protein = None;
+        self.coloc = None;
         self.params = Params::default();
         self.status = "Bild laden, um zu starten.".to_string();
         self.scale_input.clear();
@@ -990,6 +1479,33 @@ impl eframe::App for App {
         }
         self.update.poll();
 
+        let mut batch_finished = None;
+        if let Some(handle) = &mut self.batch {
+            while let Some(event) = handle.poll() {
+                match event {
+                    BatchEvent::Finished(summary) => batch_finished = Some(Ok(summary)),
+                    BatchEvent::Failed(error) => batch_finished = Some(Err(error)),
+                    BatchEvent::Progress { .. } => {}
+                }
+            }
+        }
+        if let Some(result) = batch_finished {
+            self.batch = None;
+            self.batch_message = match result {
+                Ok(summary) => format!(
+                    "Fertig: {} Bilder, {} Objekte{} · CSVs im Ordner",
+                    summary.images,
+                    summary.objects,
+                    if summary.failed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", {} Fehler", summary.failed.len())
+                    }
+                ),
+                Err(error) => format!("Stapel abgebrochen: {error}"),
+            };
+        }
+
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         if let Some(path) = dropped.iter().find_map(|file| file.path.clone()) {
             self.load_path(ctx, &path);
@@ -1057,32 +1573,46 @@ fn draw_logo(ui: &mut Ui, dark: bool) {
 fn render_results(
     ui: &mut Ui,
     blobs: &[Blob],
+    stats: &ImageStats,
     cloud: &CloudStats,
     uniformity: f32,
-    coverage: f32,
     factor: f32,
     unit: &str,
 ) {
     let mut values: Vec<f32> = blobs.iter().map(|blob| blob.d_eq * factor).collect();
     values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let count = values.len();
-    let mean = if count > 0 {
-        values.iter().sum::<f32>() / count as f32
-    } else {
-        0.0
-    };
-    let median = percentile(&values, 0.5);
-    let d10 = percentile(&values, 0.1);
-    let d90 = percentile(&values, 0.9);
 
-    ui.horizontal_wrapped(|ui| {
-        metric(ui, "Kügelchen", &count.to_string(), "");
-        metric(ui, "Ø Durchmesser", &fmt_de(mean, 2), unit);
-        metric(ui, "Median", &fmt_de(median, 2), unit);
-        metric(ui, "D10", &fmt_de(d10, 2), unit);
-        metric(ui, "D90", &fmt_de(d90, 2), unit);
-        metric(ui, "Bedeckung", &fmt_de(coverage, 1), "%");
-    });
+    let cards = [
+        ("Kügelchen", stats.count.to_string(), String::new()),
+        ("Ø Durchmesser", fmt_de(stats.mean_d * factor, 2), unit.to_string()),
+        ("Median", fmt_de(stats.median_d * factor, 2), unit.to_string()),
+        ("SD", fmt_de(stats.sd_d * factor, 2), unit.to_string()),
+        ("CV", fmt_de(stats.cv_percent, 1), "%".to_string()),
+        (
+            "D10 / D50 / D90",
+            format!(
+                "{:.1}/{:.1}/{:.1}",
+                stats.d10 * factor,
+                stats.d50 * factor,
+                stats.d90 * factor
+            ),
+            unit.to_string(),
+        ),
+        ("Bedeckung", fmt_de(stats.coverage_percent, 1), "%".to_string()),
+        ("Dichte", fmt_de(stats.density_per_mm2, 0), "/mm²".to_string()),
+    ];
+    egui::Grid::new("stats-grid")
+        .num_columns(4)
+        .spacing([8.0, 8.0])
+        .show(ui, |ui| {
+            for (index, (label, value, card_unit)) in cards.iter().enumerate() {
+                metric(ui, label, value, card_unit);
+                if index % 4 == 3 {
+                    ui.end_row();
+                }
+            }
+        });
     ui.add_space(10.0);
 
     ui.columns(2, |columns| {
@@ -1095,7 +1625,7 @@ fn render_results(
 
 fn metric(ui: &mut Ui, label: &str, value: &str, unit: &str) {
     ui.group(|ui| {
-        ui.set_min_width(100.0);
+        ui.set_min_width(96.0);
         ui.label(
             RichText::new(label)
                 .size(9.5)
@@ -1243,16 +1773,27 @@ fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
             .max_height(300.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ScrollArea::horizontal().show(ui, |ui| {
                 egui::Grid::new("blob-table")
                     .striped(true)
-                    .num_columns(5)
-                    .spacing([14.0, 4.0])
+                    .num_columns(11)
+                    .spacing([12.0, 4.0])
                     .show(ui, |ui| {
-                        ui.strong("Nr.");
-                        ui.strong("Durchmesser");
-                        ui.strong("Fläche");
-                        ui.strong("Rundheit");
-                        ui.strong("Gruppe");
+                        for header in [
+                            "Nr.",
+                            "Ø",
+                            "Feret min–max",
+                            "Umfang",
+                            "Fläche",
+                            "Rundheit",
+                            "Solidität",
+                            "Aspekt",
+                            "Mittel",
+                            "Max",
+                            "Gruppe",
+                        ] {
+                            ui.strong(header);
+                        }
                         ui.end_row();
                         let mut sorted: Vec<&Blob> = blobs.iter().collect();
                         sorted.sort_by(|a, b| {
@@ -1271,24 +1812,35 @@ fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
                             );
                             ui.label(
                                 RichText::new(format!(
+                                    "{}–{} {}",
+                                    fmt_de(blob.feret_min * factor, 2),
+                                    fmt_de(blob.feret_max * factor, 2),
+                                    unit
+                                ))
+                                .monospace(),
+                            );
+                            ui.label(
+                                RichText::new(format!("{:.1} {}", blob.perimeter * factor, unit))
+                                    .monospace(),
+                            );
+                            ui.label(
+                                RichText::new(format!(
                                     "{} {}²",
                                     fmt_de(blob.area * factor * factor, 1),
                                     unit
                                 ))
                                 .monospace(),
                             );
-                            ui.label(
-                                RichText::new(if blob.estimated {
-                                    "–".to_string()
-                                } else {
-                                    fmt_de(blob.roundness, 2)
-                                })
-                                .monospace(),
-                            );
+                            ui.label(RichText::new(fmt_de(blob.roundness, 2)).monospace());
+                            ui.label(RichText::new(fmt_de(blob.solidity, 2)).monospace());
+                            ui.label(RichText::new(fmt_de(blob.aspect, 2)).monospace());
+                            ui.label(RichText::new(fmt_de(blob.mean_intensity, 1)).monospace());
+                            ui.label(RichText::new(fmt_de(blob.max_intensity, 1)).monospace());
                             ui.label(blob.group.to_string());
                             ui.end_row();
                         }
                     });
+                });
             });
         ui.label(
             RichText::new(
@@ -1363,4 +1915,59 @@ fn channel_label(value: &Channel) -> &'static str {
         Channel::Green => "Grün",
         Channel::Blue => "Blau",
     }
+}
+
+fn channel_choices() -> [(Channel, &'static str); 4] {
+    [
+        (Channel::Luma, "Helligkeit"),
+        (Channel::Red, "Rot"),
+        (Channel::Green, "Grün"),
+        (Channel::Blue, "Blau"),
+    ]
+}
+
+fn channel_values(
+    image: &image::RgbaImage,
+    channel: Channel,
+    raw: Option<&[f32]>,
+) -> Vec<f32> {
+    if channel == Channel::Luma {
+        if let Some(raw) = raw {
+            if raw.len() == image.width() as usize * image.height() as usize {
+                return raw.to_vec();
+            }
+        }
+    }
+    image
+        .pixels()
+        .map(|pixel| match channel {
+            Channel::Luma => {
+                0.299 * pixel[0] as f32 + 0.587 * pixel[1] as f32 + 0.114 * pixel[2] as f32
+            }
+            Channel::Red => pixel[0] as f32,
+            Channel::Green => pixel[1] as f32,
+            Channel::Blue => pixel[2] as f32,
+        })
+        .collect()
+}
+
+fn resize_intensity(
+    values: &[f32],
+    source_w: u32,
+    source_h: u32,
+    target_w: u32,
+    target_h: u32,
+) -> Vec<f32> {
+    let mut out = Vec::with_capacity((target_w * target_h) as usize);
+    for y in 0..target_h {
+        let source_y = ((y as f64 + 0.5) * source_h as f64 / target_h as f64) as u32;
+        let source_y = source_y.min(source_h.saturating_sub(1));
+        for x in 0..target_w {
+            let source_x = ((x as f64 + 0.5) * source_w as f64 / target_w as f64) as u32;
+            let source_x = source_x.min(source_w.saturating_sub(1));
+            let index = (source_y * source_w + source_x) as usize;
+            out.push(values.get(index).copied().unwrap_or(0.0));
+        }
+    }
+    out
 }

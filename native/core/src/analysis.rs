@@ -4,8 +4,9 @@
 //! analysed image.
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Channel {
     Luma,
     Red,
@@ -19,7 +20,7 @@ impl Default for Channel {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Polarity {
     Auto,
     Dark,
@@ -32,7 +33,7 @@ impl Default for Polarity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Params {
     pub polarity: Polarity,
     pub threshold_offset: i32,
@@ -40,6 +41,9 @@ pub struct Params {
     pub max_d: f32,
     pub min_round: f32,
     pub min_solidity: f32,
+    /// Maximum Feret-max / Feret-min ratio. 0 disables the filter.
+    #[serde(default)]
+    pub max_aspect: f32,
     pub split: bool,
     pub flatten: bool,
     pub exclude_border: bool,
@@ -55,6 +59,7 @@ impl Default for Params {
             max_d: 100_000.0,
             min_round: 0.55,
             min_solidity: 0.78,
+            max_aspect: 0.0,
             split: true,
             flatten: true,
             exclude_border: true,
@@ -70,8 +75,15 @@ pub struct Blob {
     pub cy: f32,
     pub area: f32,
     pub d_eq: f32,
+    pub feret_min: f32,
+    pub feret_max: f32,
+    pub perimeter: f32,
     pub roundness: f32,
     pub solidity: f32,
+    pub aspect: f32,
+    pub mean_intensity: f32,
+    pub max_intensity: f32,
+    pub integrated_intensity: f32,
     pub border: bool,
     pub estimated: bool,
     pub group: usize,
@@ -123,9 +135,16 @@ struct Shape {
     bw: f32,
     bh: f32,
     border: bool,
+    feret_min: f32,
+    feret_max: f32,
+    perimeter: f32,
     roundness: f32,
     solidity: f32,
+    aspect: f32,
     d_eq: f32,
+    mean_intensity: f32,
+    max_intensity: f32,
+    integrated_intensity: f32,
     estimated: bool,
 }
 
@@ -137,6 +156,16 @@ struct Peak {
 }
 
 pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, String> {
+    analyze_with_intensity(image, None, params)
+}
+
+/// `intensity` holds the original channel values (for example 16-bit data).
+/// When it is `None`, the 8-bit channel values are used.
+pub fn analyze_with_intensity(
+    image: &RgbaImage,
+    intensity: Option<&[f32]>,
+    params: &Params,
+) -> Result<AnalysisResult, String> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
         return Err("Das Bild ist leer.".to_string());
@@ -160,6 +189,14 @@ pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, Str
             Channel::Blue => b,
         });
     }
+
+    let raw_values: Vec<f32> = gray.clone();
+    if let Some(values) = intensity {
+        if values.len() != n {
+            return Err("Die Intensitätsdaten passen nicht zur Bildgröße.".to_string());
+        }
+    }
+    let intensity = intensity.unwrap_or(&raw_values);
 
     let mut field = gray;
     if params.flatten {
@@ -329,7 +366,7 @@ pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, Str
         if comp.area as f64 > n as f64 * 0.55 {
             continue;
         }
-        measured.push(measure_global(&labels, w, h, comp));
+        measured.push(measure_global(&labels, w, h, comp, intensity));
     }
 
     let mut areas: Vec<f32> = measured.iter().map(|shape| shape.area).collect();
@@ -344,7 +381,7 @@ pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, Str
             && shape.bh >= 5.0
             && (shape.area > median_area * 1.9 || shape.roundness < 0.78);
         if should_try {
-            if let Some(parts) = split_component(&labels, w, h, &shape) {
+            if let Some(parts) = split_component(&labels, w, h, &shape, intensity) {
                 if parts.len() >= 2 {
                     pieces.extend(parts);
                     split_count += 1;
@@ -379,6 +416,10 @@ pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, Str
             counts.not_round += 1;
             continue;
         }
+        if params.max_aspect > 0.0 && piece.aspect > params.max_aspect {
+            counts.not_round += 1;
+            continue;
+        }
         if params.exclude_border && piece.border {
             counts.border += 1;
             continue;
@@ -389,8 +430,15 @@ pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, Str
             cy: piece.cy,
             area: piece.area,
             d_eq: piece.d_eq,
+            feret_min: piece.feret_min,
+            feret_max: piece.feret_max,
+            perimeter: piece.perimeter,
             roundness: piece.roundness,
             solidity: piece.solidity,
+            aspect: piece.aspect,
+            mean_intensity: piece.mean_intensity,
+            max_intensity: piece.max_intensity,
+            integrated_intensity: piece.integrated_intensity,
             border: piece.border,
             estimated: piece.estimated,
             group: 0,
@@ -409,8 +457,18 @@ pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, Str
     })
 }
 
-fn measure_global(labels: &[i32], w: usize, h: usize, comp: &Component) -> Shape {
+fn measure_global(
+    labels: &[i32],
+    w: usize,
+    h: usize,
+    comp: &Component,
+    intensity: &[f32],
+) -> Shape {
     let mut points: Vec<(i32, i32)> = Vec::new();
+    let mut sum_int = 0f64;
+    let mut max_int = f32::NEG_INFINITY;
+    let mut edge_sum = 0f32;
+    let mut edge_count = 0usize;
 
     for y in comp.min_y..=comp.max_y {
         let row = y * w;
@@ -419,15 +477,23 @@ fn measure_global(labels: &[i32], w: usize, h: usize, comp: &Component) -> Shape
             if labels[p] != comp.id {
                 continue;
             }
+            let value = intensity[p];
+            sum_int += value as f64;
+            if value > max_int {
+                max_int = value;
+            }
+            edge_sum += value;
+            edge_count += 1;
+
             let edge = x == 0
-                || (x > 0 && labels[p - 1] != comp.id)
+                || labels[p - 1] != comp.id
                 || x + 1 == w
-                || (x + 1 < w && labels[p + 1] != comp.id)
+                || labels[p + 1] != comp.id
                 || y == 0
-                || (y > 0 && labels[p - w] != comp.id)
+                || labels[p - w] != comp.id
                 || y + 1 == h
-                || (y + 1 < h && labels[p + w] != comp.id);
-            if edge && points.len() < 6000 {
+                || labels[p + w] != comp.id;
+            if edge && points.len() < 20_000 {
                 points.push((x as i32, y as i32));
             }
         }
@@ -436,25 +502,14 @@ fn measure_global(labels: &[i32], w: usize, h: usize, comp: &Component) -> Shape
     let cx = (comp.sum_x / comp.area as f64) as f32;
     let cy = (comp.sum_y / comp.area as f64) as f32;
     let area = comp.area as f32;
-
-    let mut max_r2 = 0f32;
-    for (x, y) in &points {
-        let dx = *x as f32 - cx;
-        let dy = *y as f32 - cy;
-        let r2 = dx * dx + dy * dy;
-        if r2 > max_r2 {
-            max_r2 = r2;
-        }
-    }
-    let feret = (2.0 * max_r2.sqrt()).max(1.0);
-    let roundness = ((4.0 * area) / (std::f32::consts::PI * feret * feret)).clamp(0.0, 1.0);
-
-    let hull_area = convex_hull_area(&points);
-    let hull = area.max(hull_area);
-    let solidity = if hull > 0.0 {
-        (area / hull).clamp(0.0, 1.0)
+    let hull = convex_hull(&points);
+    let (feret_max, feret_min) = feret_measures(&hull);
+    let perimeter = crofton_perimeter_global(labels, w, comp, comp.id);
+    let (solidity, aspect) = shape_ratios(area, &hull, feret_max, feret_min);
+    let roundness = if perimeter > 0.0 {
+        (4.0 * std::f32::consts::PI * area / (perimeter * perimeter)).clamp(0.0, 1.0)
     } else {
-        1.0
+        0.0
     };
 
     Shape {
@@ -469,14 +524,31 @@ fn measure_global(labels: &[i32], w: usize, h: usize, comp: &Component) -> Shape
         bw: (comp.max_x - comp.min_x + 1) as f32,
         bh: (comp.max_y - comp.min_y + 1) as f32,
         border: comp.border,
+        feret_min,
+        feret_max,
+        perimeter,
         roundness,
         solidity,
+        aspect,
         d_eq: 2.0 * (area / std::f32::consts::PI).sqrt(),
+        mean_intensity: if edge_count > 0 {
+            (edge_sum / edge_count as f32).max(f32::MIN)
+        } else {
+            0.0
+        },
+        max_intensity: if max_int.is_finite() { max_int } else { 0.0 },
+        integrated_intensity: sum_int as f32,
         estimated: false,
     }
 }
 
-fn split_component(labels: &[i32], w: usize, _h: usize, shape: &Shape) -> Option<Vec<Shape>> {
+fn split_component(
+    labels: &[i32],
+    w: usize,
+    _h: usize,
+    shape: &Shape,
+    intensity: &[f32],
+) -> Option<Vec<Shape>> {
     let min_x = shape.min_x;
     let min_y = shape.min_y;
     let bw = (shape.max_x - shape.min_x + 1) as usize;
@@ -674,35 +746,298 @@ fn split_component(labels: &[i32], w: usize, _h: usize, shape: &Shape) -> Option
         return None;
     }
 
-    Some(
-        keep.into_iter()
-            .map(|peak| Shape {
-                id: 0,
-                area: std::f32::consts::PI * peak.d * peak.d,
-                cx: min_x as f32 + peak.x + 0.5,
-                cy: min_y as f32 + peak.y + 0.5,
-                min_x,
-                min_y,
-                max_x: shape.max_x,
-                max_y: shape.max_y,
-                bw: peak.d * 2.0,
-                bh: peak.d * 2.0,
-                border: shape.border,
-                roundness: 1.0,
-                solidity: 1.0,
-                d_eq: peak.d * 2.0,
-                estimated: true,
-            })
-            .collect(),
-    )
+    // Marker-controlled watershed: each foreground pixel is flooded from the
+    // highest distance peak it can reach. Regions are real pixel sets, not
+    // estimated circles.
+    let mut basin = vec![-1i32; size];
+    for (index, peak) in keep.iter().enumerate() {
+        let px = peak.x.round().clamp(0.0, bw as f32 - 1.0) as usize;
+        let py = peak.y.round().clamp(0.0, bh as f32 - 1.0) as usize;
+        basin[py * bw + px] = index as i32;
+    }
+
+    let mut order: Vec<usize> = (0..size).filter(|&index| local[index] != 0).collect();
+    order.sort_by(|&a, &b| {
+        dist[b]
+            .partial_cmp(&dist[a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for index in order {
+        if basin[index] >= 0 {
+            continue;
+        }
+        let x = index % bw;
+        let y = index / bw;
+        let mut best = -1i32;
+        let mut best_distance = -1.0f32;
+        for dy in -1i32..=1 {
+            let yy = y as i32 + dy;
+            if yy < 0 || yy >= bh as i32 {
+                continue;
+            }
+            for dx in -1i32..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let xx = x as i32 + dx;
+                if xx < 0 || xx >= bw as i32 {
+                    continue;
+                }
+                let other = yy as usize * bw + xx as usize;
+                if local[other] != 0 && basin[other] >= 0 && dist[other] > best_distance {
+                    best = basin[other];
+                    best_distance = dist[other];
+                }
+            }
+        }
+        basin[index] = best;
+    }
+
+    let mut parts = Vec::new();
+    let mut mask = vec![0u8; size];
+    for marker in 0..keep.len() as i32 {
+        mask.iter_mut().for_each(|value| *value = 0);
+        let mut count = 0usize;
+        for (index, label) in basin.iter().enumerate() {
+            if *label == marker {
+                mask[index] = 1;
+                count += 1;
+            }
+        }
+        if count < 4 {
+            continue;
+        }
+        parts.push(measure_local_region(
+            &mask,
+            bw,
+            bh,
+            min_x,
+            min_y,
+            shape.border,
+            intensity,
+            w,
+        ));
+    }
+
+    if parts.len() < 2 {
+        None
+    } else {
+        Some(parts)
+    }
 }
 
-fn convex_hull_area(points: &[(i32, i32)]) -> f32 {
+fn measure_local_region(
+    mask: &[u8],
+    bw: usize,
+    bh: usize,
+    min_x: usize,
+    min_y: usize,
+    border: bool,
+    intensity: &[f32],
+    width: usize,
+) -> Shape {
+    let mut area = 0f32;
+    let mut sum_x = 0f64;
+    let mut sum_y = 0f64;
+    let mut sum_int = 0f64;
+    let mut max_int = f32::NEG_INFINITY;
+    let mut min_px = bw;
+    let mut min_py = bh;
+    let mut max_px = 0usize;
+    let mut max_py = 0usize;
+    let mut points = Vec::new();
+
+    for y in 0..bh {
+        for x in 0..bw {
+            let index = y * bw + x;
+            if mask[index] == 0 {
+                continue;
+            }
+            area += 1.0;
+            sum_x += x as f64;
+            sum_y += y as f64;
+            min_px = min_px.min(x);
+            max_px = max_px.max(x);
+            min_py = min_py.min(y);
+            max_py = max_py.max(y);
+            let value = intensity[(min_y + y) * width + (min_x + x)];
+            sum_int += value as f64;
+            max_int = max_int.max(value);
+
+            let edge = x == 0
+                || mask[index - 1] == 0
+                || x + 1 == bw
+                || mask[index + 1] == 0
+                || y == 0
+                || mask[index - bw] == 0
+                || y + 1 == bh
+                || mask[index + bw] == 0;
+            if edge && points.len() < 20_000 {
+                points.push(((min_x + x) as i32, (min_y + y) as i32));
+            }
+        }
+    }
+
+    if area <= 0.0 {
+        area = 1.0;
+    }
+    let cx = min_x as f32 + (sum_x / area as f64) as f32;
+    let cy = min_y as f32 + (sum_y / area as f64) as f32;
+    let hull = convex_hull(&points);
+    let (feret_max, feret_min) = feret_measures(&hull);
+    let perimeter = crofton_perimeter_local(mask, bw, bh);
+    let (solidity, aspect) = shape_ratios(area, &hull, feret_max, feret_min);
+    let roundness = if perimeter > 0.0 {
+        (4.0 * std::f32::consts::PI * area / (perimeter * perimeter)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    Shape {
+        id: 0,
+        area,
+        cx,
+        cy,
+        min_x: min_x + min_px,
+        min_y: min_y + min_py,
+        max_x: min_x + max_px,
+        max_y: min_y + max_py,
+        bw: (max_px - min_px + 1) as f32,
+        bh: (max_py - min_py + 1) as f32,
+        border,
+        feret_min,
+        feret_max,
+        perimeter,
+        roundness,
+        solidity,
+        aspect,
+        d_eq: 2.0 * (area / std::f32::consts::PI).sqrt(),
+        mean_intensity: sum_int as f32 / area,
+        max_intensity: if max_int.is_finite() { max_int } else { 0.0 },
+        integrated_intensity: sum_int as f32,
+        estimated: true,
+    }
+}
+
+fn crofton_perimeter_local(mask: &[u8], bw: usize, bh: usize) -> f32 {
+    let mut horizontal = 0usize;
+    let mut vertical = 0usize;
+    let mut diagonal_a = 0usize;
+    let mut diagonal_b = 0usize;
+    for y in 0..bh {
+        for x in 0..bw {
+            let index = y * bw + x;
+            if mask[index] == 0 {
+                continue;
+            }
+            if x == 0 || mask[index - 1] == 0 {
+                horizontal += 1;
+            }
+            if y == 0 || mask[index - bw] == 0 {
+                vertical += 1;
+            }
+            if x == 0 || y == 0 || mask[index - bw - 1] == 0 {
+                diagonal_a += 1;
+            }
+            if x + 1 == bw || y == 0 || mask[index - bw + 1] == 0 {
+                diagonal_b += 1;
+            }
+        }
+    }
+    std::f32::consts::FRAC_PI_4
+        * (horizontal + vertical) as f32
+        + std::f32::consts::FRAC_PI_4
+            * (diagonal_a + diagonal_b) as f32
+            / std::f32::consts::SQRT_2
+}
+
+fn crofton_perimeter_global(labels: &[i32], w: usize, comp: &Component, id: i32) -> f32 {
+    let mut horizontal = 0usize;
+    let mut vertical = 0usize;
+    let mut diagonal_a = 0usize;
+    let mut diagonal_b = 0usize;
+    for y in comp.min_y..=comp.max_y {
+        let row = y * w;
+        for x in comp.min_x..=comp.max_x {
+            let p = row + x;
+            if labels[p] != id {
+                continue;
+            }
+            if x == 0 || labels[p - 1] != id {
+                horizontal += 1;
+            }
+            if y == 0 || labels[p - w] != id {
+                vertical += 1;
+            }
+            if x == 0 || y == 0 || labels[p - w - 1] != id {
+                diagonal_a += 1;
+            }
+            if x + 1 == w || y == 0 || labels[p - w + 1] != id {
+                diagonal_b += 1;
+            }
+        }
+    }
+    std::f32::consts::FRAC_PI_4 * (horizontal + vertical) as f32
+        + std::f32::consts::FRAC_PI_4
+            * (diagonal_a + diagonal_b) as f32
+            / std::f32::consts::SQRT_2
+}
+
+fn feret_measures(hull: &[(i32, i32)]) -> (f32, f32) {
+    if hull.len() < 2 {
+        return (1.0, 1.0);
+    }
+    let mut max_distance = 0f32;
+    for i in 0..hull.len() {
+        for j in i + 1..hull.len() {
+            let dx = (hull[i].0 - hull[j].0) as f32;
+            let dy = (hull[i].1 - hull[j].1) as f32;
+            max_distance = max_distance.max((dx * dx + dy * dy).sqrt());
+        }
+    }
+    let mut min_width = f32::INFINITY;
+    for i in 0..hull.len() {
+        let a = hull[i];
+        let b = hull[(i + 1) % hull.len()];
+        let dx = (b.0 - a.0) as f32;
+        let dy = (b.1 - a.1) as f32;
+        let length = (dx * dx + dy * dy).sqrt();
+        if length < 0.01 {
+            continue;
+        }
+        let mut width = 0f32;
+        for point in hull {
+            let px = (point.0 - a.0) as f32;
+            let py = (point.1 - a.1) as f32;
+            let distance = (px * dy - py * dx).abs() / length;
+            width = width.max(distance);
+        }
+        min_width = min_width.min(width);
+    }
+    if !min_width.is_finite() {
+        min_width = max_distance;
+    }
+    (max_distance.max(1.0), min_width.max(1.0))
+}
+
+fn shape_ratios(area: f32, hull: &[(i32, i32)], feret_max: f32, feret_min: f32) -> (f32, f32) {
+    let hull_area = polygon_area(hull).max(area);
+    let solidity = if hull_area > 0.0 {
+        (area / hull_area).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let aspect = (feret_max / feret_min.max(0.001)).max(1.0);
+    (solidity, aspect)
+}
+
+fn convex_hull(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
     if points.len() < 3 {
-        return 0.0;
+        return points.to_vec();
     }
     let mut sorted = points.to_vec();
     sorted.sort();
+    sorted.dedup();
 
     let cross = |o: &(i32, i32), a: &(i32, i32), b: &(i32, i32)| -> i64 {
         (a.0 - o.0) as i64 * (b.1 - o.1) as i64 - (a.1 - o.1) as i64 * (b.0 - o.0) as i64
@@ -730,11 +1065,13 @@ fn convex_hull_area(points: &[(i32, i32)]) -> f32 {
 
     lower.pop();
     upper.pop();
-    let hull: Vec<(i32, i32)> = lower.into_iter().chain(upper).collect();
+    lower.into_iter().chain(upper).collect()
+}
+
+fn polygon_area(hull: &[(i32, i32)]) -> f32 {
     if hull.len() < 3 {
         return 0.0;
     }
-
     let mut area = 0f64;
     for i in 0..hull.len() {
         let j = if i == 0 { hull.len() - 1 } else { i - 1 };
@@ -984,5 +1321,134 @@ mod tests {
         let img = crate::demo::demo_image();
         let result = analyze(&img, &Params::default()).expect("demo analysis");
         assert!(result.blobs.len() > 20, "only {} blobs", result.blobs.len());
+    }
+
+    #[test]
+    fn measures_known_circle_geometry() {
+        let mut img = white(240, 240);
+        circle(&mut img, 120, 120, 20, [40, 40, 40, 255]);
+        let result = analyze(
+            &img,
+            &Params {
+                min_d: 10.0,
+                ..Default::default()
+            },
+        )
+        .expect("analysis");
+        assert_eq!(result.blobs.len(), 1);
+        let blob = &result.blobs[0];
+        // A filled digital circle with r=20 has an area close to 1257 px².
+        assert!((blob.d_eq - 40.0).abs() < 2.0, "d_eq={}", blob.d_eq);
+        assert!((blob.feret_max - 40.0).abs() < 3.0, "feret_max={}", blob.feret_max);
+        assert!((blob.feret_min - 40.0).abs() < 3.0, "feret_min={}", blob.feret_min);
+        assert!((blob.aspect - 1.0).abs() < 0.2, "aspect={}", blob.aspect);
+        let expected_perimeter = std::f32::consts::TAU * 20.0;
+        assert!(
+            (blob.perimeter - expected_perimeter).abs() / expected_perimeter < 0.15,
+            "perimeter={}",
+            blob.perimeter
+        );
+        assert!(blob.roundness > 0.75, "roundness={}", blob.roundness);
+        assert!(blob.solidity > 0.9, "solidity={}", blob.solidity);
+        // The circle is dark (40) on white (245).
+        assert!(blob.mean_intensity < 100.0, "mean={}", blob.mean_intensity);
+        assert!(blob.max_intensity < 100.0, "max={}", blob.max_intensity);
+    }
+
+    #[test]
+    fn uses_raw_16bit_intensity() {
+        let mut img = white(160, 160);
+        circle(&mut img, 80, 80, 12, [30, 30, 30, 255]);
+        let mut values = vec![200f32; 160 * 160];
+        for y in 68..92 {
+            for x in 68..92 {
+                let dx = x as i32 - 80;
+                let dy = y as i32 - 80;
+                if dx * dx + dy * dy <= 144 {
+                    values[y * 160 + x] = 12000.0;
+                }
+            }
+        }
+        let result = analyze_with_intensity(
+            &img,
+            Some(&values),
+            &Params {
+                min_d: 5.0,
+                ..Default::default()
+            },
+        )
+        .expect("analysis");
+        assert_eq!(result.blobs.len(), 1);
+        let blob = &result.blobs[0];
+        assert!((blob.mean_intensity - 12000.0).abs() < 60.0, "mean={}", blob.mean_intensity);
+        assert!((blob.max_intensity - 12000.0).abs() < 60.0);
+        assert!(blob.integrated_intensity > 500_000.0);
+    }
+
+    #[test]
+    fn finds_circle_in_noise() {
+        use rand::rngs::StdRng;
+        use rand::{Rng, SeedableRng};
+        let mut img = RgbaImage::from_pixel(220, 220, Rgba([210, 210, 210, 255]));
+        let mut rng = StdRng::seed_from_u64(7);
+        for pixel in img.pixels_mut() {
+            let noise = rng.gen_range(-8..=8i16);
+            let value = (210i16 + noise).clamp(0, 255) as u8;
+            *pixel = Rgba([value, value, value, 255]);
+        }
+        circle(&mut img, 110, 110, 15, [50, 50, 50, 255]);
+        let result = analyze(
+            &img,
+            &Params {
+                min_d: 8.0,
+                ..Default::default()
+            },
+        )
+        .expect("analysis");
+        assert_eq!(result.blobs.len(), 1, "blobs={}", result.blobs.len());
+        assert!((result.blobs[0].d_eq - 30.0).abs() < 3.0);
+    }
+
+    #[test]
+    fn watershed_splits_a_clump_into_real_regions() {
+        let mut img = white(220, 220);
+        circle(&mut img, 90, 110, 13, [30, 30, 30, 255]);
+        circle(&mut img, 112, 110, 13, [30, 30, 30, 255]);
+        let result = analyze(
+            &img,
+            &Params {
+                min_d: 5.0,
+                min_round: 0.0,
+                min_solidity: 0.0,
+                ..Default::default()
+            },
+        )
+        .expect("analysis");
+        assert!(result.split_count >= 1, "split_count={}", result.split_count);
+        assert!(result.blobs.len() >= 2);
+        assert!(result.blobs.iter().any(|blob| blob.estimated));
+        assert!(result.blobs.iter().all(|blob| blob.perimeter > 0.0));
+    }
+
+    #[test]
+    fn empty_image_is_an_error() {
+        let img = RgbaImage::new(0, 0);
+        assert!(analyze(&img, &Params::default()).is_err());
+    }
+
+    #[test]
+    fn one_object_in_a_large_image_is_found() {
+        let mut img = white(1500, 1200);
+        circle(&mut img, 750, 600, 25, [40, 40, 40, 255]);
+        let result = analyze(
+            &img,
+            &Params {
+                min_d: 10.0,
+                ..Default::default()
+            },
+        )
+        .expect("analysis");
+        assert_eq!(result.blobs.len(), 1);
+        assert!((result.blobs[0].d_eq - 50.0).abs() < 3.0);
     }
 }

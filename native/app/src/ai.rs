@@ -56,7 +56,7 @@ impl AiPanel {
         ui.heading("KI-Training");
         ui.label(
             egui::RichText::new(
-                "Kandidaten bewerten. Das Modell filtert nur Kandidaten; die Messung bleibt klassisch.",
+                "Kandidaten bewerten. Das Modell markiert nur Kandidaten; die Messung bleibt klassisch.",
             )
             .small(),
         );

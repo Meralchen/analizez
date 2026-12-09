@@ -2,7 +2,7 @@
 //! Run from the repository root:
 //!   cargo run --manifest-path native/Cargo.toml -p analizez-core --example check_real_images
 
-use analizez_core::{analyze, Channel, Params, Polarity};
+use analizez_core::{analyze, image_stats, Channel, Params, Polarity};
 use std::path::Path;
 
 fn percentile(sorted: &[f32], fraction: f32) -> f32 {
@@ -48,6 +48,7 @@ fn main() {
             max_d: 8.0 / um_per_px,
             min_round: 0.55,
             min_solidity: 0.78,
+            max_aspect: 0.0,
             split: true,
             flatten: true,
             exclude_border: true,
@@ -80,6 +81,28 @@ fn main() {
             result.counts.border,
             image.width(),
             image.height()
+        );
+        let stats = image_stats(
+            &result.blobs,
+            result.width,
+            result.height,
+            Some(um_per_px),
+        );
+        let mask_coverage = result.mask.iter().filter(|value| **value != 0).count() as f32
+            / (result.width * result.height) as f32
+            * 100.0;
+        let mean_area = result.blobs.iter().map(|blob| blob.area).sum::<f32>()
+            / result.blobs.len().max(1) as f32;
+        println!(
+            "  Fläche {:.1} px² · D10/D50/D90 {:.2}/{:.2}/{:.2} µm · Bedeckung Objekte {:.2} % · Bedeckung Maske {:.2} % · Dichte {:.0}/mm² · CV {:.1} %",
+            mean_area,
+            stats.d10 * um_per_px,
+            stats.d50 * um_per_px,
+            stats.d90 * um_per_px,
+            stats.coverage_percent,
+            mask_coverage,
+            stats.density_per_mm2,
+            stats.cv_percent
         );
     }
 }

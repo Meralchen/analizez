@@ -7,6 +7,7 @@ use image::{Rgba, RgbaImage};
 
 pub struct ImageState {
     pub image: RgbaImage,
+    pub intensity: Option<Vec<f32>>,
     pub texture: TextureHandle,
     pub name: String,
     pub original: (u32, u32),
@@ -19,6 +20,7 @@ pub struct ImageState {
     pub mask_tex: Option<TextureHandle>,
     pub cloud_tex: Option<TextureHandle>,
     pub selected: Option<usize>,
+    pub ai_flags: Vec<bool>,
     pub calibrating: bool,
     pub calib_points: Vec<Pos2>,
 }
@@ -176,7 +178,11 @@ impl ImageState {
                         let color = if selected {
                             Color32::from_rgb(255, 240, 200)
                         } else {
-                            Color32::from_rgb(255, 178, 72)
+                            match self.ai_flags.get(blob.id.saturating_sub(1)) {
+                                Some(false) => Color32::from_rgb(228, 92, 74),
+                                Some(true) => Color32::from_rgb(74, 208, 132),
+                                None => Color32::from_rgb(255, 178, 72),
+                            }
                         };
                         painter.circle_stroke(
                             center,
