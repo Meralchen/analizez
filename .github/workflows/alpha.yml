@@ -25,7 +25,6 @@ concurrency:
 jobs:
   windows:
     name: Alpha für Windows bauen
-    # The version commit from this workflow must not start another build.
     if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Alpha v') }}
     runs-on: windows-latest
 
@@ -62,7 +61,6 @@ jobs:
           pathlib.Path("analizez-src.tar.xz").unlink()
           pathlib.Path("native-update.marker").unlink(missing_ok=True)
           PY
-          # Die Version kommt immer aus main, nicht aus dem Paket.
           git checkout HEAD -- VERSION
 
       - name: Nächste Alpha-Version
@@ -138,7 +136,11 @@ jobs:
           Copy-Item -LiteralPath "shots/native/16-objekttabelle.png" -Destination "dist/objekttabelle.png"
           Copy-Item -LiteralPath "shots/native/17-kanalansicht.png" -Destination "dist/kanalansicht.png"
           Copy-Item -LiteralPath "shots/native/12-english.png" -Destination "dist/sprachschalter.png"
-          Copy-Item -LiteralPath "shots/native/15-example-de-clean.png" -Destination "dist/beispiel.png"
+          Copy-Item -LiteralPath "shots/native/18-analyse-v0p.png" -Destination "dist/beispiel.png"
+          Copy-Item -LiteralPath "shots/native/20-schwellen.png" -Destination "dist/schwellen.png"
+          Copy-Item -LiteralPath "shots/native/21-kolokalisation.png" -Destination "dist/kolokalisation.png"
+          Copy-Item -LiteralPath "shots/native/22-hilfe.png" -Destination "dist/hilfe.png"
+          Copy-Item -LiteralPath "shots/native/23-dunkel.png" -Destination "dist/dunkel.png"
           Get-ChildItem -Path dist
 
       - name: Release erstellen
@@ -154,29 +156,32 @@ jobs:
 
             ### Neu in dieser Alpha
 
-            - **Erste Schritte:** vier überspringbare Schritte vom Bild bis zum Ergebnis. Der Zustand bleibt beim nächsten Start erhalten.
-            - **Fehlermeldungen mit Rat:** fehlender Maßstab, unlesbares Bild, zu wenige Objekte, unpassendes Protokoll und gemischte Maßstäbe nennen direkt die nächste Handlung.
-            - **Stapel mit Gruppen:** Unterordner werden automatisch zu Gruppen. Drei CSVs: Objekte, Bilder und eine Zusammenfassung je Gruppe mit Anzahl, Objekten und Mittelwerten.
-            - **Handbuch:** neun Seiten Deutsch, mit Assistent, Statistik, Tabelle, Kanälen, Protokollen, Stapel, CLI und Glossar.
-            - **Statistik:** Kruskal-Wallis mit paarweisen Dunn-Vergleichen und Holm-Korrektur, Stichprobengröße je Gruppe, Warnung bei kleinen Gruppen. Gepaarter t-Test und Wilcoxon-Test für zwei Messreihen. Alles im PDF und als CSV.
-            - **Objekttabelle:** sortierbar, filterbar, Klick springt zum Objekt, Mehrfachauswahl zeigt Summen.
-            - **Kanalansicht:** Rot/Grün/Blau einzeln mit LUT und eigenem Kontrast, Composite und Kanalrechnung A−B oder A/B als Vorschau.
-            - **Protokolle:** Version und Prüfsumme, Warnungen bei alten oder unvollständigen Dateien, Vorschau vor dem Übernehmen, Vorlagen für Tröpfchen, Protein und Kolokalisation.
-            - **Browser:** Deutsch/Englisch wie in der nativen App.
-            - **Release:** Jeder Push auf `main` baut automatisch die nächste Alpha.
+            - **Kolokalisation:** Pearson, Manders M1/M2, Overlap, Costes-p mit Zufallstests, Streudiagramm, 2D-Histogramm und Pearson pro Objekt.
+            - **Schwellen:** Otsu, Triangle, Yen, Li und Huang auf demselben Bild. Vergleich mit IoU/Dice gegen Otsu und Warnung bei ungleichmäßigem Hintergrund.
+            - **Linienprofil:** zwei Punkte setzen, Intensität über die Distanz in µm, Export als CSV.
+            - **Zeitreihe:** Ordner mit Frames messen, Objekte über Frames verfolgen, Tempo und Flächenänderung je Spur.
+            - **Z-Stapel:** Mittelwert-Projektion und Orthogonalansicht XZ/YZ an der gewählten Position.
+            - **Statistik:** Welch-t, Mann-Whitney, 95%-Konfidenzintervall, Hedges g, Epsilon², Violin und Warnung bei kleinen Gruppen.
+            - **Projekt und Bericht:** Projektdatei mit Prüfsumme, vollständiger PDF-Bericht, Abbildung als PDF oder SVG mit Maßstabsbalken.
+            - **Objekttabelle:** sortierbar, filterbar, Nachbarabstand, Gruppe und Cluster, CSV und echtes XLSX.
+            - **ROI:** Namen, Sätze speichern/laden, auf ein anderes Bild übertragen, Undo und Maskenexport.
+            - **Hilfe:** 15 Themen mit Suche, Tastenkürzel, Tooltips und letzter Sitzung. Deutsch und Englisch vollständig.
+            - **Handbuch:** zehn Seiten Deutsch, mit Assistent, Schwellen, Kolokalisation, Tabelle, Statistik, Projekt, Stapel, CLI und Glossar.
 
             ### Windows
 
             - `analizez-windows-x86_64.exe` – portable App ohne Konsolenfenster.
             - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsole.
-            - `analizez-handbuch.pdf` – Handbuch für die Auswertung, neun Seiten.
+            - `analizez-handbuch.pdf` – Handbuch für die Auswertung, zehn Seiten.
             - Kein Installer. SmartScreen kann beim ersten Start warnen.
 
             ### Bilder
 
-            ![Objekttabelle](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/objekttabelle.png)
+            ![Schwellenverfahren](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/schwellen.png)
 
-            ![Kanalansicht](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/kanalansicht.png)
+            ![Kolokalisation](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/kolokalisation.png)
+
+            ![Hilfe mit Suche](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/hilfe.png)
 
             ### Web-App
 
@@ -186,6 +191,7 @@ jobs:
 
             - Die Windows-Dateien sind nicht signiert. SmartScreen bleibt ein Hinweis.
             - Die Beispielbilder prüfen die Rechnung, nicht die Biologie.
+            - Der Fiji-Abgleich zeigt die Abweichung. Er behauptet keine identische Segmentierung.
           files: |
             dist/analizez-windows-x86_64.exe
             dist/analizez-windows-x86_64-console.exe
@@ -194,6 +200,10 @@ jobs:
             dist/kanalansicht.png
             dist/sprachschalter.png
             dist/beispiel.png
+            dist/schwellen.png
+            dist/kolokalisation.png
+            dist/hilfe.png
+            dist/dunkel.png
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
