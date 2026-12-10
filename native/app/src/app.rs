@@ -623,17 +623,15 @@ impl App {
                                 self.restore_flat(ctx);
                             }
                         }
-                        ui.horizontal(|ui| {
-                            ui.label("Radius");
-                            ui.add(
-                                egui::DragValue::new(&mut self.flat_radius)
-                                    .range(1..=500)
-                                    .suffix(" px"),
-                            );
-                            if ui.button("Vorschau vorher/nachher").clicked() {
-                                self.open_flat_preview(ctx);
-                            }
-                        });
+                        if ui
+                            .add_sized(
+                                [220.0, 22.0],
+                                egui::Button::new("Vorschau vorher/nachher"),
+                            )
+                            .clicked()
+                        {
+                            self.open_flat_preview(ctx);
+                        }
 
                         ui.separator();
                         section_title(ui, "VOLUMEN (Z-STAPEL)");
@@ -3176,6 +3174,34 @@ fn preview_texture(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_keeps_image_and_rois() {
+        let session = Session {
+            params: Some(Params::default()),
+            blind: true,
+            group: "B".to_string(),
+            image_path: Some("/tmp/bild.png".to_string()),
+            rois: vec![Roi {
+                shape: analizez_core::Shape::Ellipse {
+                    cx: 5.0,
+                    cy: 6.0,
+                    rx: 2.0,
+                    ry: 3.0,
+                },
+                exclude: false,
+            }],
+            roi_exclude: false,
+            slice_um: "1,5".to_string(),
+            flat_field: true,
+            flat_radius: 40,
+        };
+        let text = serde_json::to_string(&session).expect("session");
+        let back: Session = serde_json::from_str(&text).expect("session back");
+        assert_eq!(back.image_path.as_deref(), Some("/tmp/bild.png"));
+        assert_eq!(back.rois.len(), 1);
+        assert!(back.flat_field);
+    }
 
     #[test]
     fn preview_is_small_but_the_analysis_image_stays_full() {
