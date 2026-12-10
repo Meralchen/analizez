@@ -25,6 +25,7 @@ concurrency:
 jobs:
   windows:
     name: Alpha für Windows bauen
+    # The version commit from this workflow must not start another build.
     if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Alpha v') }}
     runs-on: windows-latest
 
@@ -61,7 +62,15 @@ jobs:
           pathlib.Path("analizez-src.tar.xz").unlink()
           pathlib.Path("native-update.marker").unlink(missing_ok=True)
           PY
+          # Die Version kommt immer aus main, nicht aus dem Paket.
           git checkout HEAD -- VERSION
+
+      - name: Handbuch bauen
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet reportlab pillow
+          python docs/handbuch/build_handbuch.py
 
       - name: Nächste Alpha-Version
         id: version
@@ -141,6 +150,11 @@ jobs:
           Copy-Item -LiteralPath "shots/native/21-kolokalisation.png" -Destination "dist/kolokalisation.png"
           Copy-Item -LiteralPath "shots/native/22-hilfe.png" -Destination "dist/hilfe.png"
           Copy-Item -LiteralPath "shots/native/23-dunkel.png" -Destination "dist/dunkel.png"
+          Copy-Item -LiteralPath "shots/native/24-fenster-hell.png" -Destination "dist/fenster-hell.png"
+          Copy-Item -LiteralPath "shots/native/25-fenster-dunkel.png" -Destination "dist/fenster-dunkel.png"
+          Copy-Item -LiteralPath "shots/native/26-assistent-1.png" -Destination "dist/assistent-1.png"
+          Copy-Item -LiteralPath "shots/native/27-assistent-2.png" -Destination "dist/assistent-2.png"
+          Copy-Item -LiteralPath "shots/native/28-pruefliste.png" -Destination "dist/pruefliste.png"
           Get-ChildItem -Path dist
 
       - name: Release erstellen
@@ -156,32 +170,35 @@ jobs:
 
             ### Neu in dieser Alpha
 
-            - **Kolokalisation:** Pearson, Manders M1/M2, Overlap, Costes-p mit Zufallstests, Streudiagramm, 2D-Histogramm und Pearson pro Objekt.
-            - **Schwellen:** Otsu, Triangle, Yen, Li und Huang auf demselben Bild. Vergleich mit IoU/Dice gegen Otsu und Warnung bei ungleichmäßigem Hintergrund.
-            - **Linienprofil:** zwei Punkte setzen, Intensität über die Distanz in µm, Export als CSV.
-            - **Zeitreihe:** Ordner mit Frames messen, Objekte über Frames verfolgen, Tempo und Flächenänderung je Spur.
-            - **Z-Stapel:** Mittelwert-Projektion und Orthogonalansicht XZ/YZ an der gewählten Position.
-            - **Statistik:** Welch-t, Mann-Whitney, 95%-Konfidenzintervall, Hedges g, Epsilon², Violin und Warnung bei kleinen Gruppen.
-            - **Projekt und Bericht:** Projektdatei mit Prüfsumme, vollständiger PDF-Bericht, Abbildung als PDF oder SVG mit Maßstabsbalken.
-            - **Objekttabelle:** sortierbar, filterbar, Nachbarabstand, Gruppe und Cluster, CSV und echtes XLSX.
-            - **ROI:** Namen, Sätze speichern/laden, auf ein anderes Bild übertragen, Undo und Maskenexport.
-            - **Hilfe:** 15 Themen mit Suche, Tastenkürzel, Tooltips und letzter Sitzung. Deutsch und Englisch vollständig.
-            - **Handbuch:** zehn Seiten Deutsch, mit Assistent, Schwellen, Kolokalisation, Tabelle, Statistik, Projekt, Stapel, CLI und Glossar.
+            - **Bild verbessern:** Schärfen mit Regler, Entrauschen in zwei Stufen und ein Differenzbild als reine Vorschau. Messung und Export nutzen immer das Originalbild.
+            - **Lernen aus der Prüfliste:** Entscheidungen bauen ein einfaches Modell aus Durchmesser, Rundheit, Solidität und Helligkeit. Es sortiert neue Kandidaten vor und löscht nichts. Schalter, Anzahl und Zurücksetzen stehen links.
+            - **Prüfung im Export:** CSV und Excel tragen die Spalten Prüfung (sicher, bestätigt, aussortiert, offen) und Prüfzeit.
+            - **Maßstab geprüft:** Fehlt der Maßstab, fragt die App nach dem Laden ausdrücklich nach und warnt im Bericht. Ohne Maßstab stehen alle Werte in Pixeln.
+            - **Neue Oberfläche:** dichte Arbeitsfläche mit Menüleiste, linken Panels, Bildfläche, Messpanel, Histogramm und Statuszeile. Helles und dunkles Design.
+            - **Neues Zeichen:** Logo in Fenster, Startassistent, Handbuch, Webseite und als Windows-Symbol in acht Größen.
+            - **Prüfliste:** unsichere Kandidaten werden markiert, nicht gelöscht. „Objekt“ bestätigt, „Kein Objekt“ sortiert aus. Nur sichere und bestätigte Objekte zählen.
+            - **Bericht:** PDF nennt sicher, bestätigt, aussortiert, offen und endgültig getrennt.
+            - **Sicherheit:** offene Kandidaten zählen nicht. Geteilte, randnahe, grenzwertige und kontrastschwache Objekte landen in der Prüfliste.
+            - Dazu die bewährten Werkzeuge: Kolokalisation, Schwellenvergleich, Linienprofil, Zeitreihe, Z-Stapel, Statistik, Projektdatei, Excel, Abbildung und Hilfe in Deutsch und Englisch.
 
             ### Windows
 
             - `analizez-windows-x86_64.exe` – portable App ohne Konsolenfenster.
             - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsole.
-            - `analizez-handbuch.pdf` – Handbuch für die Auswertung, zehn Seiten.
+            - `analizez-handbuch.pdf` – Handbuch für die Auswertung, elf Seiten.
             - Kein Installer. SmartScreen kann beim ersten Start warnen.
 
             ### Bilder
 
-            ![Schwellenverfahren](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/schwellen.png)
+            ![Fenster hell](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/fenster-hell.png)
 
-            ![Kolokalisation](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/kolokalisation.png)
+            ![Fenster dunkel](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/fenster-dunkel.png)
 
-            ![Hilfe mit Suche](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/hilfe.png)
+            ![Startassistent Schritt 1](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/assistent-1.png)
+
+            ![Startassistent Schritt 4](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/assistent-2.png)
+
+            ![Prüfliste](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/pruefliste.png)
 
             ### Web-App
 
@@ -204,6 +221,11 @@ jobs:
             dist/kolokalisation.png
             dist/hilfe.png
             dist/dunkel.png
+            dist/fenster-hell.png
+            dist/fenster-dunkel.png
+            dist/assistent-1.png
+            dist/assistent-2.png
+            dist/pruefliste.png
           fail_on_unmatched_files: true
           draft: false
           prerelease: false

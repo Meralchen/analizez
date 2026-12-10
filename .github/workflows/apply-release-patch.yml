@@ -5,11 +5,10 @@ on:
 
 permissions:
   contents: write
-  actions: write
 
 jobs:
-  apply:
-    name: Quelländerungen nach main übernehmen
+  handbook:
+    name: Handbuch neu bauen und Release ergänzen
     runs-on: ubuntu-latest
 
     steps:
@@ -18,22 +17,43 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Patch prüfen und main aktualisieren
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Handbuch bauen
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet reportlab pillow
+          python docs/handbuch/build_handbuch.py
+          python - <<'PY'
+          from pathlib import Path
+          data = Path("docs/handbuch/analizez-handbuch.pdf").read_bytes()
+          pages = data.count(b"/Type /Page") - data.count(b"/Type /Pages")
+          print(f"Handbuchseiten: {pages}")
+          if pages != 11:
+              raise SystemExit("Handbuch hat nicht elf Seiten")
+          PY
+
+      - name: Release aktualisieren
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          git fetch origin release-v0r
-          git checkout origin/release-v0r -- release-parts
-          cat release-parts/part*.txt | base64 -d | gunzip > /tmp/release.patch
-          echo "2eb6f6bf0ea17d90198471083ce5a6244b725529214030fa2c68692befd08b35  /tmp/release.patch" | sha256sum -c -
-          git apply --check /tmp/release.patch
-          git apply /tmp/release.patch
-          rm -rf release-parts
+          gh release upload v0.r docs/handbuch/analizez-handbuch.pdf --clobber
+          gh release edit v0.r --notes-file docs/handbuch/release-notes-v0r.md
+
+      - name: Handbuch committen
+        shell: bash
+        run: |
+          set -euo pipefail
           git config user.name "Meralchen"
           git config user.email "67538314+Meralchen@users.noreply.github.com"
-          git add -A
-          git commit -m "Alpha v0.r: Bild verbessern, Lernen, Prüfspalten und Maßstabswarnung"
-          git push origin HEAD:main
-          gh workflow run alpha.yml --ref main
+          git add docs/handbuch/analizez-handbuch.pdf docs/handbuch/release-notes-v0r.md
+          if ! git diff --cached --quiet; then
+            git commit -m "Alpha v0.r: Handbuch und Release-Notizen aktualisieren"
+            git push origin HEAD:main
+          fi
