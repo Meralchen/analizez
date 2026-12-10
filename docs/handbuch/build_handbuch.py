@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the German analizez v0.q handbook.
+"""Build the German analizez v0.r handbook.
 
 Run from the repository root after the new screenshots exist:
     /tmp/hbvenv/bin/python docs/handbuch/build_handbuch.py
@@ -125,7 +125,7 @@ def header_footer(canvas, doc):
     canvas.rect(0, A4[1] - 9, A4[0], 9, stroke=0, fill=1)
     canvas.setFont("Helvetica", 7)
     canvas.setFillColor(MUTED)
-    canvas.drawString(42, 24, "analizez · Handbuch für die Auswertung · Alpha v0.q")
+    canvas.drawString(42, 24, "analizez · Handbuch für die Auswertung · Alpha v0.r")
     canvas.drawRightString(A4[0] - 42, 24, f"Seite {doc.page}")
     canvas.drawImage(
         str(IMG / "logo-on-light.png"),
@@ -149,7 +149,7 @@ def build():
         rightMargin=42,
         topMargin=56,
         bottomMargin=42,
-        title="analizez – Handbuch für die Auswertung (Alpha v0.q)",
+        title="analizez – Handbuch für die Auswertung (Alpha v0.r)",
         author="analizez",
         subject="Arbeitsablauf für die Mikroskop-Auswertung",
     )
@@ -161,7 +161,7 @@ def build():
     story += [
         picture("logo-on-light.png", 2.8),
         Spacer(1, 2),
-        p("analizez · ALPHA v0.q", ParagraphStyle("brand", parent=small, textColor=ACCENT, fontSize=8.2, leading=10)),
+        p("analizez · ALPHA v0.r", ParagraphStyle("brand", parent=small, textColor=ACCENT, fontSize=8.2, leading=10)),
         p("Handbuch für die<br/>Auswertung", h1),
         p("Von der Mikroskopaufnahme bis zur Zahl", ParagraphStyle("lead", parent=body, fontSize=12.2, leading=14.5, textColor=GREEN)),
         Spacer(1, 5),
@@ -194,14 +194,13 @@ def build():
         Spacer(1, 5),
         p("Neu in dieser Runde", h3),
         p(
-            "Neue dichte Arbeitsfläche im Stil eines Mikroskop-Programms: Menüleiste, schmale "
-            "linke Panels, Bildfläche mit Reitern, Messpanel rechts und Histogramm unten. Helles "
-            "und dunkles Design, eine Akzentfarbe. Neues Zeichen in Fenster, Assistent, Handbuch, "
-            "Webseite und als Windows-Symbol. Die Prüfliste trennt sichere, bestätigte, "
-            "aussortierte und offene Objekte; nur sichere und bestätigte zählen. Der PDF-Bericht "
-            "nennt diese Zahlen getrennt. Dazu die bewährten Werkzeuge: Kolokalisation, "
-            "Schwellenvergleich, Linienprofil, Zeitreihe, Z-Stapel, Statistik, Projektdatei, "
-            "Excel, Abbildung und Hilfe in Deutsch und Englisch.",
+            "Bild verbessern als reine Vorschau: Schärfen mit Regler, Entrauschen in zwei "
+            "Stufen und ein Differenzbild. Die Messung läuft weiter auf dem Original. Die "
+            "Prüfliste lernt aus „Objekt“ und „Kein Objekt“ und sortiert neue Kandidaten vor, "
+            "ohne etwas zu löschen. CSV und Excel tragen jetzt Prüfung und Prüfzeit. Fehlt der "
+            "Maßstab, fragt das Programm nach und warnt im Bericht. Dazu die bewährten Werkzeuge: "
+            "Kolokalisation, Schwellenvergleich, Linienprofil, Zeitreihe, Z-Stapel, Statistik, "
+            "Projektdatei, Excel, Abbildung und Hilfe in Deutsch und Englisch.",
             compact,
         ),
         p("Der rote Faden", h3),
@@ -285,6 +284,13 @@ def build():
             "Sonst tragen Sie den Wert von Hand ein oder zeichnen eine bekannte Strecke: "
             "„Maßstab zeichnen“, zwei Punkte setzen, Länge in µm eintragen, „Setzen“. Ohne Maßstab "
             "sind alle Längen in Pixel und die Dichte fehlt.",
+            compact,
+        ),
+        p(
+            "Bringt eine Datei keinen Maßstab mit, öffnet sich nach dem Laden das Fenster "
+            "„Maßstab fehlt“. Es verlangt eine Eingabe oder die bewusste Wahl „Ohne Maßstab in "
+            "Pixeln rechnen“. Diese Wahl steht danach in der Statuszeile, als Einheit px in den "
+            "Exporten und als Warnung im Bericht.",
             compact,
         ),
         p("Fehlermeldungen mit Rat", h3),
@@ -396,15 +402,17 @@ def build():
             "Prüfliste. „Überprüfen“ zeigt einen vergrößerten Ausschnitt mit gelbem Ring und den "
             "Grund. „Objekt“ bestätigt, „Kein Objekt“ sortiert aus. Offene Kandidaten zählen "
             "nicht. Die endgültige Zahl ist sicher plus bestätigt; der Bericht nennt sicher, "
-            "bestätigt, aussortiert und offen getrennt.",
+            "bestätigt, aussortiert und offen getrennt. Aus den Entscheidungen kann die nächste "
+            "Prüfliste vorsortiert werden (Seite 6).",
             compact,
         ),
         p("CSV und Excel", h3),
         p(
             "„Messwerte als CSV“ schreibt eine Tabelle mit Semikolon für Excel. „Messwerte als "
             "Excel“ schreibt eine echte .xlsx-Datei mit Zahlen, Einheiten und Spaltenbreiten. "
-            "Beide Exporte enthalten dieselben Zeilen. Maßstab, Datum und Version stehen im "
-            "PDF-Bericht; die Excel-Datei bleibt eine reine Objekttabelle.",
+            "Beide Exporte enthalten dieselben Zeilen und die Spalten Prüfung und Prüfzeit. "
+            "Maßstab, Datum und Version stehen im PDF-Bericht; die Excel-Datei bleibt eine reine "
+            "Objekttabelle.",
             compact,
         ),
         box(
@@ -416,9 +424,72 @@ def build():
     ]
     story.append(PageBreak())
 
-    # Page 6: channels and colocalization.
+    # Page 6: improve image, learning, export columns.
     story += [
-        p("5. Kanäle und Kolokalisation", h2),
+        p("5. Bild verbessern, Lernen und Export", h2),
+        p("Bild verbessern (nur Vorschau)", h3),
+        table(
+            [
+                ["Bedienelement", "Wirkung"],
+                ["Schärfen 0–100 %", "Hebt Kanten in der Vorschau hervor."],
+                ["Entrauschen Leicht/Mittel", "Entfernt einzelne helle und dunkle Störpixel; läuft vor dem Schärfen."],
+                ["Vorschau an/aus", "Zeigt das verbesserte Bild oder das Original."],
+                ["Differenzbild", "Zeigt hell, was die Verbesserung verändert hat."],
+            ],
+            [4.8, 12.6],
+            font_size=7.3,
+        ),
+        p(
+            "Das Originalbild bleibt unverändert. Messung, Tabelle, Export und Bericht nutzen "
+            "immer das Original. Die Verbesserung hilft beim Beurteilen der gelben Ringe; sie "
+            "erzeugt keine anderen Messwerte. Das Differenzbild ohne Schärfen und ohne "
+            "Entrauschen ist schwarz.",
+            compact,
+        ),
+        p("Aus Entscheidungen lernen", h3),
+        p(
+            "Jede Entscheidung in der Prüfliste wird lokal gespeichert. Ab vier bestätigten und "
+            "vier aussortierten Objekten baut das Programm ein einfaches Modell aus Durchmesser, "
+            "Rundheit, Solidität und Helligkeit. Der Schalter „Aus meinen Entscheidungen "
+            "vorsortieren“ stellt wahrscheinliche Objekte nach oben. Die Anzeige nennt die Zahl "
+            "der gelernten Entscheidungen. „Lernen zurücksetzen“ löscht sie.",
+            compact,
+        ),
+        p(
+            "Die Vorsortierung ändert nur die Reihenfolge: kein Objekt wird gelöscht, offene "
+            "Kandidaten bleiben in der Prüfliste, und die Zählung ändert sich nicht. Die Datei "
+            "review-learning.json liegt im lokalen Datenordner und wird nicht hochgeladen. Ändert "
+            "man eine Entscheidung, ersetzt die neue Angabe die alte.",
+            compact,
+        ),
+        p("Prüfspalten in CSV und Excel", h3),
+        table(
+            [
+                ["Prüfung", "Bedeutung"],
+                ["sicher", "war nie fraglich und zählt"],
+                ["bestätigt", "„Objekt“ gesagt; zählt"],
+                ["aussortiert", "„Kein Objekt“ gesagt; zählt nicht"],
+                ["offen", "noch nicht entschieden; zählt nicht"],
+            ],
+            [3.6, 13.8],
+            font_size=7.3,
+        ),
+        p(
+            "Die Prüfzeit ist der Zeitpunkt der Entscheidung in UTC. Ohne Entscheidung bleibt das "
+            "Feld leer. In Excel lässt sich nach Prüfung filtern und die Prüfzeit sortieren.",
+            compact,
+        ),
+        box(
+            "Vorsortierung ist keine Entscheidung",
+            "Das Modell schlägt nur eine Reihenfolge vor. Es löscht nichts und zählt nichts. Die "
+            "Sicherheit bleibt beim Blick auf das Bild und bei Ihrer Entscheidung.",
+        ),
+    ]
+    story.append(PageBreak())
+
+    # Page 7: channels and colocalization.
+    story += [
+        p("6. Kanäle und Kolokalisation", h2),
         image("kanal.png", 12.4, "Kanalansicht mit LUT. Jeder Kanal hat eigene Farbe und eigenen Kontrast."),
         p(
             "Die Kanalansicht ist eine Vorschau. Gemessen wird weiter mit dem Originalbild. Wählen "
@@ -463,7 +534,7 @@ def build():
 
     # Page 7: line profile, ROI, Z-stack.
     story += [
-        p("6. Linienprofil, ROI und Z-Stapel", h2),
+        p("7. Linienprofil, ROI und Z-Stapel", h2),
         p("Linienprofil in µm", h3),
         p(
             "„Linienprofil“ einschalten, zwei Punkte im Bild setzen. Das Profil läuft entlang der "
@@ -504,7 +575,7 @@ def build():
 
     # Page 8: time series and statistics.
     story += [
-        p("7. Zeitreihen und Statistik", h2),
+        p("8. Zeitreihen und Statistik", h2),
         p("Zeitreihen und Tracking", h3),
         p(
             "Eine Zeitreihe ist ein Ordner mit Frames oder eine Datei mit mehreren Zeitpunkten. "
@@ -552,7 +623,7 @@ def build():
 
     # Page 9: protocol, project, report, figure, Fiji.
     story += [
-        p("8. Protokoll, Projekt und Bericht", h2),
+        p("9. Protokoll, Projekt und Bericht", h2),
         p("Protokoll", h3),
         p(
             "Ein Protokoll speichert Einstellungen als JSON: Kanal, Schwelle, Größe, Protein, "
@@ -575,7 +646,8 @@ def build():
         p(
             "Der PDF-Bericht enthält Datum, Version, Bilddateien mit Prüfsumme, alle Einstellungen, "
             "QC, Tabelle der Kennzahlen, Statistik und den Boxplot. Das Bild trägt einen "
-            "Maßstabsbalken. „Abbildung als SVG“ und „Abbildung als PDF“ erzeugen eine Abbildung "
+            "Maßstabsbalken. Fehlt der Maßstab, steht eine Warnung im Bericht: alle Längen sind "
+            "Pixel, Dichte und Volumen sind nicht berechenbar. „Abbildung als SVG“ und „Abbildung als PDF“ erzeugen eine Abbildung "
             "mit Titel, Maßstabsbalken, Objektumrissen und optionalen Nummern. Der Balken wählt "
             "eine runde Länge (1, 2, 5 mal 10 hoch n µm), die ins Bild passt. Das Bild selbst "
             "bleibt ein Rasterbild; Rahmen, Balken und Text sind vektoriell. Für eine Zeitschrift "
@@ -604,7 +676,7 @@ def build():
 
     # Page 10: batch, CLI, glossary.
     story += [
-        p("9. Stapel, Kommandozeile und Glossar", h2),
+        p("10. Stapel, Kommandozeile und Glossar", h2),
         p(
             "„Ganzen Ordner auswerten …“ misst alle Bilder im Ordner und in den Unterordnern. Jeder "
             "Unterordner wird eine Gruppe. Dateien direkt im Hauptordner bekommen die Gruppe aus "

@@ -1,8 +1,8 @@
-# analizez – Handbuch für die Auswertung (Alpha v0.q)
+# analizez – Handbuch für die Auswertung (Alpha v0.r)
 
 Die fertige PDF liegt unter [`analizez-handbuch.pdf`](analizez-handbuch.pdf).
 Sie wird mit `build_handbuch.py` erzeugt.
-Die Screenshots zeigen die Oberfläche von Alpha v0.q. Kein Bild in diesem
+Die Screenshots zeigen die Oberfläche von Alpha v0.r. Kein Bild in diesem
 Handbuch ist erfunden; fehlende Bilder werden durch Text ersetzt.
 
 ## Inhalt
@@ -13,17 +13,20 @@ Handbuch ist erfunden; fehlende Bilder werden durch Text ersetzt.
 4. Erkennen: Schwellenverfahren, Hintergrund und Shading
 5. Objekttabelle: Größe, Form, Intensität, Nachbarschaft, Filter, Excel
    und die Prüfliste für unsichere Objekte
-6. Kanäle, Kolokalisation, Streudiagramm und Costes-Test
-7. Linienprofil, ROI-Verwaltung und Z-Stapel
-8. Zeitreihen und Statistik mit Effektgröße und Konfidenzintervall
-9. Protokoll, Projektdatei, Bericht, Abbildung und Fiji-Abgleich
-10. Stapel, Kommandozeile und Glossar
+6. Bild verbessern, aus Entscheidungen lernen und Prüfspalten im Export
+7. Kanäle, Kolokalisation, Streudiagramm und Costes-Test
+8. Linienprofil, ROI-Verwaltung und Z-Stapel
+9. Zeitreihen und Statistik mit Effektgröße und Konfidenzintervall
+10. Protokoll, Projektdatei, Bericht, Abbildung und Fiji-Abgleich
+11. Stapel, Kommandozeile und Glossar
 
 ## Grundsätze
 
 - Zuerst den Maßstab prüfen, dann messen. Ohne Maßstab sind alle Werte in Pixel.
 - Jede Zahl kommt aus dem Bild. Das Programm erfindet keine Werte.
 - Kanäle und Kanalrechnung sind Vorschauen. Gemessen wird mit dem Originalbild.
+- „Bild verbessern“ ist eine Vorschau. Messung und Export nutzen immer das
+  Originalbild.
 - Die Statistik beschreibt die Stichprobe. Sie ersetzt keine biologische Prüfung.
 - Das Programm stellt keine Diagnose. Die gelben Ringe immer am Bild kontrollieren.
 - Wenn eine Berechnung unsicher ist, steht das in der Oberfläche. Nicht jede
@@ -94,6 +97,12 @@ Zeitreihe angeboten; ein Ordner wird als Stapel angeboten.
 Steht ein µm/px-Wert in den Bilddetails, prüft man ihn und klickt „Übernehmen“.
 Sonst trägt man den Wert von Hand ein oder zeichnet eine bekannte Strecke:
 „Maßstab zeichnen“, zwei Punkte setzen, Länge in µm eintragen, „Setzen“.
+
+Bringt eine Datei keinen Maßstab mit, öffnet sich nach dem Laden das Fenster
+**„Maßstab fehlt“**. Es verlangt eine Eingabe oder die bewusste Wahl „Ohne
+Maßstab in Pixeln rechnen“. Diese Wahl steht danach in der Statuszeile, als
+Einheit px in den Exporten und als Warnung im Bericht. Das Programm rechnet
+nicht still mit einem erfundenen µm-Wert.
 
 **Fehlermeldungen mit Rat**
 
@@ -172,14 +181,62 @@ und dem Grund. „Objekt“ bestätigt den Fund, „Kein Objekt“ sortiert ihn 
 Offene Kandidaten zählen nicht. Die endgültige Zahl ist **sicher plus
 bestätigt**. Der PDF-Bericht nennt sicher, bestätigt, aussortiert und offen
 getrennt. Die Prüfung ändert keine Messwerte; sie entscheidet nur, welche
-Kandidaten in die endgültige Zahl eingehen.
+Kandidaten in die endgültige Zahl eingehen. Die Entscheidungen können außerdem
+die Reihenfolge der nächsten Prüfliste vorsortieren (Abschnitt 6).
 
 **Export:** „Messwerte als CSV“ für Excel mit Semikolon, „Messwerte als Excel“
 für eine echte .xlsx-Datei mit Zahlen, Einheiten und Spaltenbreiten. Beide
-Exporte enthalten dieselben Zeilen. Die Excel-Datei hat ein Blatt „Objekte“ und
-ein Blatt „Einstellungen“ mit Maßstab, Datum und Version.
+Exporte enthalten dieselben Zeilen und die Spalten **Prüfung** und **Prüfzeit**.
+In der Excel-Datei steht die Objekttabelle auf dem Blatt „Objekte“; die
+Kennzahlen stehen im PDF-Bericht.
 
-## 6. Kanäle und Kolokalisation
+## 6. Bild verbessern, Lernen und Export
+
+### Bild verbessern (nur Vorschau)
+
+Die Bilder sind oft weich oder verrauscht. Links unter „Bild verbessern“ gibt es:
+
+- **Schärfen** mit einem Regler von 0 bis 100 %.
+- **Entrauschen** in den Stufen Leicht und Mittel. Entrauschen läuft vor dem
+  Schärfen.
+- **Vorschau** an oder aus.
+- **Differenzbild**: zeigt hell, was die Verbesserung am Bild ändert.
+
+Das Originalbild bleibt unverändert. Messung, Tabelle, Export und Bericht nutzen
+immer das Original. Die Verbesserung hilft beim Beurteilen der gelben Ringe; sie
+erzeugt keine anderen Messwerte. Das Differenzbild ohne Schärfen und ohne
+Entrauschen ist schwarz.
+
+### Aus Entscheidungen lernen
+
+Jede Entscheidung in der Prüfliste wird lokal gespeichert. Ab vier bestätigten
+und vier aussortierten Objekten baut das Programm ein einfaches Modell aus
+Durchmesser, Rundheit, Solidität und Helligkeit. Der Schalter „Aus meinen
+Entscheidungen vorsortieren“ stellt wahrscheinliche Objekte nach oben. Die
+Anzeige nennt die Zahl der gelernten Entscheidungen. „Lernen zurücksetzen“ löscht
+sie. Die Vorsortierung ändert nur die Reihenfolge: kein Objekt wird gelöscht, und
+offene Kandidaten bleiben in der Prüfliste. Die Zählung ändert sich nicht.
+
+Die Datei `review-learning.json` liegt im lokalen Datenordner von analizez. Sie
+wird nicht hochgeladen. Ändert man eine Entscheidung, ersetzt die neue Angabe
+die alte.
+
+### Prüfspalten in CSV und Excel
+
+Beide Objektexporte haben die Spalten **Prüfung** und **Prüfzeit**:
+
+| Wert | Bedeutung |
+|---|---|
+| sicher | Das Objekt war nie fraglich und zählt. |
+| bestätigt | Sie haben „Objekt“ gesagt; es zählt. |
+| aussortiert | Sie haben „Kein Objekt“ gesagt; es zählt nicht. |
+| offen | Noch nicht entschieden; es zählt nicht. |
+
+Die Prüfzeit ist der Zeitpunkt der Entscheidung in UTC. Ohne Entscheidung bleibt
+das Feld leer. In Excel lässt sich nach „Prüfung“ filtern und die Prüfzeit
+sortieren.
+
+## 7. Kanäle und Kolokalisation
 
 Die Kanalansicht ist eine Vorschau. Gemessen wird weiter mit dem Originalbild.
 Man wählt Original, LUT (alle Kanäle), Rot, Grün, Blau, Grau oder A−B/A÷B. LUT
@@ -211,7 +268,7 @@ Die beobachtete Ähnlichkeit ist mit zufälliger Anordnung selten. Er sagt nicht
 dass die Färbungen biologisch kolokalisieren. Negative Kontrolle und visuelle
 Prüfung bleiben nötig.
 
-## 7. Linienprofil, ROI und Z-Stapel
+## 8. Linienprofil, ROI und Z-Stapel
 
 ### Linienprofil
 
@@ -239,7 +296,7 @@ XZ und YZ am Cursor; so sieht man, ob ein Objekt wirklich rund ist oder nur in
 der Projektion. Die Volumenschätzung aus projizierter Fläche × Schichtdicke ist
 eine Schätzung, kein Voxelvolumen. Das steht im Bericht.
 
-## 8. Zeitreihen und Statistik
+## 9. Zeitreihen und Statistik
 
 ### Zeitreihen
 
@@ -275,7 +332,7 @@ der Objekttabelle holen. Die Herkunft steht daneben. Alte Statistikwerte werden
 bei einem Bildwechsel geleert. Für eine Publikation die Testwahl mit einer
 Statistikerin prüfen.
 
-## 9. Protokoll, Projekt, Bericht und Abbildung
+## 10. Protokoll, Projekt, Bericht und Abbildung
 
 ### Protokoll
 
@@ -298,7 +355,8 @@ schmale Variante für den Stapel.
 
 Der PDF-Bericht enthält Datum, Version, Bilddateien mit Prüfsumme, alle
 Einstellungen, QC, Tabelle der Kennzahlen, Statistik und den Boxplot. Das Bild
-trägt einen Maßstabsbalken. Der Bericht ist für die Dokumentation gedacht, nicht
+trägt einen Maßstabsbalken. Fehlt der Maßstab, steht eine Warnung im Bericht:
+Alle Längen sind Pixel, Dichte und Volumen sind nicht berechenbar. Der Bericht ist für die Dokumentation gedacht, nicht
 als Publikationsabbildung.
 
 ### Abbildung als PDF oder SVG
@@ -319,7 +377,7 @@ Die Segmentierung folgt nicht dem MorphoLibJ-Watershed des Makros. Gleiche Zahle
 sind deshalb nicht garantiert. Der Abgleich ist ein ehrlicher Differenzbericht,
 keine Übereinstimmungsbescheinigung.
 
-## 10. Stapel, Kommandozeile und Glossar
+## 11. Stapel, Kommandozeile und Glossar
 
 „Ganzen Ordner auswerten …“ misst alle Bilder im Ordner und in den Unterordnern.
 Jeder Unterordner wird eine Gruppe. Dateien direkt im Hauptordner bekommen die

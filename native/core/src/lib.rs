@@ -6,6 +6,7 @@ pub mod classifier;
 pub mod cloud;
 pub mod coloc;
 pub mod demo;
+pub mod enhance;
 pub mod example;
 pub mod figure;
 pub mod fiji_csv;
@@ -20,6 +21,7 @@ pub mod projection;
 pub mod qc;
 pub mod repeat;
 pub mod review;
+pub mod review_learn;
 pub mod roi;
 pub mod stats;
 pub mod threshold;
@@ -35,6 +37,7 @@ pub use classifier::{features, train, LogisticModel, Sample, TrainReport, FEATUR
 pub use cloud::{cloud_stats, uniformity, CloudStats, Density};
 pub use coloc::{colocalization as coloc_analysis, ColocOptions, ColocResult, ObjectPearson};
 pub use demo::demo_image;
+pub use enhance::{difference as enhance_difference, enhance, Denoise, EnhanceSettings};
 pub use figure::FigureOptions;
 pub use fiji_csv::FijiTable;
 pub use flat_field::{flat_field, flat_field_gray};
@@ -51,7 +54,11 @@ pub use projection::{orthogonal, project, volume_um3, Orthogonal, Projection};
 pub use qc::{qc, Qc};
 pub use repeat::{compare, fingerprint, RepeatReport};
 pub use review::{
-    review, summary as review_summary, ReviewCandidate, ReviewReason, ReviewReport, ReviewSummary,
+    review, states as review_states, summary as review_summary, ReviewCandidate, ReviewReason,
+    ReviewReport, ReviewState, ReviewSummary,
+};
+pub use review_learn::{
+    features as review_features, train as review_learn, LearnModel, LearnSample, LEARN_FEATURES,
 };
 pub use roi::{rasterize, Roi, RoiHistory, RoiSet, RoiSnapshot, Shape};
 pub use stats::{

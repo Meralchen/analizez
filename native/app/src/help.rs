@@ -37,6 +37,20 @@ pub const TOPICS: &[Topic] = &[
         keys: "schwelle threshold otsu triangle yen li huang hintergrund background iou dice",
     },
     Topic {
+        title_de: "Bild verbessern",
+        title_en: "Improve image",
+        body_de: "„Bild verbessern“ schärft und entrauscht die Vorschau. Der Schärfen-Regler reicht von 0 bis 100 %, beim Entrauschen gibt es Leicht und Mittel. „Differenzbild“ zeigt, was sich ändert. Das Originalbild bleibt unverändert; Messung, Tabelle, Export und Bericht nutzen immer das Original. Die Verbesserung hilft nur beim Beurteilen der gelben Ringe, sie erzeugt keine besseren Messwerte.",
+        body_en: "“Improve image” sharpens and denoises the preview. The sharpen slider goes from 0 to 100%; denoising has Light and Medium. “Difference image” shows what changes. The original image stays unchanged; measurement, table, export and report always use the original. The enhancement only helps to judge the yellow rings; it does not create better measurements.",
+        keys: "bild verbessern schärfen schaerfen entrauschen denoise differenz difference vorschau preview unschärfe blur",
+    },
+    Topic {
+        title_de: "Aus der Prüfliste lernen",
+        title_en: "Learn from the review list",
+        body_de: "Jede Entscheidung „Objekt“ oder „Kein Objekt“ wird lokal gespeichert. Ab vier bestätigten und vier aussortierten Objekten baut das Programm ein einfaches Modell aus Durchmesser, Rundheit, Solidität und Helligkeit. Der Schalter „Aus meinen Entscheidungen vorsortieren“ sortiert die Prüfliste: wahrscheinliche Objekte zuerst. Kein Objekt wird gelöscht, offene Kandidaten bleiben in der Liste, und die Zählung ändert sich nicht. „Lernen zurücksetzen“ löscht die Entscheidungen. Die Datei bleibt auf diesem Rechner.",
+        body_en: "Every “Object” or “Not an object” decision is stored locally. From four confirmed and four rejected objects the program builds a simple model from diameter, roundness, solidity and brightness. The switch “Pre-sort from my decisions” orders the review list: likely objects first. No object is deleted, open candidates stay in the list and the count does not change. “Reset learning” deletes the decisions. The file stays on this computer.",
+        keys: "lernen learning prüfliste review vorsortieren sort entscheidungen decisions modell model zurücksetzen reset",
+    },
+    Topic {
         title_de: "Hintergrund und Shading",
         title_en: "Background and shading",
         body_de: "Flat-Field gleicht eine unruhige Beleuchtung aus. Die Vorschau zeigt vorher/nachher. Das ist eine Näherung aus dem Bild selbst, kein kalibrierter Referenz- oder Dark-Frame-Abgleich. Für Publikationsdaten eine Referenzaufnahme verwenden.",

@@ -15,6 +15,7 @@ mod export;
 mod help;
 mod image_view;
 mod import;
+mod learning;
 mod project;
 mod protocol;
 mod report;

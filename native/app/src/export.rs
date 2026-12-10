@@ -1,4 +1,4 @@
-use analizez_core::{Blob, ImageStats, MultiComparison, PairedComparison};
+use analizez_core::{Blob, ImageStats, MultiComparison, PairedComparison, ReviewState};
 use image::{Rgba, RgbaImage};
 use std::path::Path;
 
@@ -8,13 +8,16 @@ pub fn csv(
     factor: f32,
     unit: &str,
     group_name: &str,
+    states: &[ReviewState],
+    times: &[Option<u64>],
 ) -> Result<(), String> {
+    let en = crate::text::lang() == crate::text::Lang::En;
     let mut out = String::new();
     out.push('\u{FEFF}');
-    out.push_str(if crate::text::lang() == crate::text::Lang::En {
-        "No;X;Y;Diameter;Feret_min;Feret_max;Perimeter;Area;Roundness;Solidity;Aspect;Mean;Maximum;Integrated;Group;Cluster;Estimated;Unit\r\n"
+    out.push_str(if en {
+        "No;X;Y;Diameter;Feret_min;Feret_max;Perimeter;Area;Roundness;Solidity;Aspect;Mean;Maximum;Integrated;Group;Cluster;Estimated;Unit;Review;Review_time\r\n"
     } else {
-        "Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Cluster;Schaetzung;Einheit\r\n"
+        "Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Cluster;Schaetzung;Einheit;Pruefung;Pruefzeit\r\n"
     });
     for blob in blobs {
         let roundness = if blob.estimated {
@@ -28,7 +31,7 @@ pub fn csv(
             fmt_num(blob.solidity, 3)
         };
         out.push_str(&format!(
-            "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
+            "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
             blob.id,
             fmt_num(blob.cx * factor, 3),
             fmt_num(blob.cy * factor, 3),
@@ -46,7 +49,9 @@ pub fn csv(
             csv_text(group_name),
             blob.group,
             if blob.estimated { 1 } else { 0 },
-            unit
+            unit,
+            review_state(states, blob.id, en),
+            review_time(times, blob.id)
         ));
     }
     std::fs::write(path, out).map_err(|error| format!("Speichern fehlgeschlagen: {error}"))
@@ -231,6 +236,8 @@ pub fn xlsx_objects(
     factor: f32,
     unit: &str,
     group_name: &str,
+    states: &[ReviewState],
+    times: &[Option<u64>],
 ) -> Result<(), String> {
     let en = crate::text::lang() == crate::text::Lang::En;
     let headers: Vec<String> = if en {
@@ -254,6 +261,8 @@ pub fn xlsx_objects(
             "Cluster".into(),
             "Estimated".into(),
             "Unit".into(),
+            "Review".into(),
+            "Review_time".into(),
         ]
     } else {
         vec![
@@ -276,6 +285,8 @@ pub fn xlsx_objects(
             "Cluster".into(),
             "Schaetzung".into(),
             "Einheit".into(),
+            "Prüfung".into(),
+            "Prüfzeit".into(),
         ]
     };
     let mut rows = Vec::with_capacity(blobs.len());
@@ -307,6 +318,8 @@ pub fn xlsx_objects(
             crate::xlsx::Cell::Number(blob.group as f64),
             crate::xlsx::Cell::Number(if blob.estimated { 1.0 } else { 0.0 }),
             crate::xlsx::Cell::Text(unit.to_string()),
+            crate::xlsx::Cell::Text(review_state(states, blob.id, en).to_string()),
+            crate::xlsx::Cell::Text(review_time(times, blob.id)),
         ]);
     }
     crate::xlsx::write(path, "Objekte", &headers, &rows)
@@ -330,6 +343,51 @@ fn nearest_neighbour(blobs: &[Blob], blob: &Blob) -> Option<f32> {
 
 fn csv_text(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+fn review_state(states: &[ReviewState], id: usize, en: bool) -> &'static str {
+    let state = states.get(id).copied().unwrap_or_default();
+    if en {
+        state.en()
+    } else {
+        state.de()
+    }
+}
+
+fn review_time(times: &[Option<u64>], id: usize) -> String {
+    times
+        .get(id)
+        .copied()
+        .flatten()
+        .map(format_utc)
+        .unwrap_or_default()
+}
+
+/// `2026-12-10 14:33` in UTC. Exports stay readable in Excel without a macro.
+fn format_utc(seconds: u64) -> String {
+    let seconds = seconds.min(i64::MAX as u64) as i64;
+    let days = seconds.div_euclid(86_400);
+    let time = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        time / 3600,
+        time % 3600 / 60
+    )
+}
+
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = year + if month <= 2 { 1 } else { 0 };
+    (year, month as u32, day as u32)
 }
 
 pub fn png(path: &Path, image: &RgbaImage, blobs: &[Blob]) -> Result<(), String> {
@@ -416,13 +474,51 @@ mod tests {
     fn xlsx_objects_writes_a_real_workbook_with_units() {
         let path =
             std::env::temp_dir().join(format!("analizez-objects-{}.xlsx", std::process::id()));
-        xlsx_objects(&path, &[blob(1, 4.0), blob(2, 6.0)], 0.5, "µm", "A").expect("xlsx");
+        xlsx_objects(
+            &path,
+            &[blob(1, 4.0), blob(2, 6.0)],
+            0.5,
+            "µm",
+            "A",
+            &[],
+            &[],
+        )
+        .expect("xlsx");
         let bytes = std::fs::read(&path).expect("read");
         assert_eq!(&bytes[..2], b"PK");
         assert!(bytes.len() > 1000);
         let text = String::from_utf8_lossy(&bytes);
         assert!(text.contains("Objekte"));
         assert!(text.contains("Durchmesser"));
+        assert!(text.contains("Prüfung") || text.contains("Review"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn object_csv_has_review_state_and_time() {
+        let path =
+            std::env::temp_dir().join(format!("analizez-objects-{}.csv", std::process::id()));
+        let states = vec![
+            ReviewState::Open,
+            ReviewState::Sure,
+            ReviewState::Rejected,
+        ];
+        let times = vec![None, None, Some(1_765_000_000u64)];
+        csv(
+            &path,
+            &[blob(1, 4.0), blob(2, 6.0)],
+            1.0,
+            "px",
+            "A",
+            &states,
+            &times,
+        )
+        .expect("objects csv");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("Pruefung") || text.contains("Review"));
+        assert!(text.contains("Pruefzeit") || text.contains("Review_time"));
+        assert!(text.contains("2025-12"));
+        assert!(text.contains("aussortiert") || text.contains("rejected"));
         let _ = std::fs::remove_file(path);
     }
 

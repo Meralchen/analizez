@@ -55,8 +55,9 @@ Die neue App baut auf derselben Idee auf.
   ist pixelgleich zur vollen Auswertung; Zeit und Speicher stehen in
   [`docs/kacheln-benchmark.md`](docs/kacheln-benchmark.md).
 - **Maßstab:** aus EXIF/PNG und OME-TIFF lesen (mit Einheit), von Hand eintragen
-  oder als Linie ins Bild zeichnen. Im Stapel gilt der Maßstab pro Datei, sonst
-  der Protokollwert.
+  oder als Linie ins Bild zeichnen. Fehlt er, fragt die App nach dem Laden
+  ausdrücklich nach und bietet „Ohne Maßstab in Pixeln rechnen“ an. Im Stapel
+  gilt der Maßstab pro Datei, sonst der Protokollwert.
 - **Volle Auflösung:** Die Messung läuft auf den Originalpixeln. Nur die Vorschau
   wird für die Anzeige verkleinert.
 - **ROI:** Rechteck, Ellipse oder Freihand; mehrere Regionen und
@@ -69,6 +70,15 @@ Die neue App baut auf derselben Idee auf.
   randnahe, grenzwertige und kontrastschwache Objekte lassen sich als Objekt
   bestätigen oder aussortieren. Nur sichere und bestätigte Objekte zählen; der
   Bericht nennt sicher, bestätigt, aussortiert und offen getrennt.
+- **Bild verbessern:** Schärfen mit Regler, Entrauschen in zwei Stufen und ein
+  Differenzbild. Alles nur als Vorschau; Messung, Tabelle und Export nutzen
+  weiter das Originalbild.
+- **Aus Entscheidungen lernen:** Ab vier bestätigten und vier aussortierten
+  Objekten baut die App ein einfaches Modell aus Durchmesser, Rundheit,
+  Solidität und Helligkeit. Es sortiert die nächste Prüfliste vor, löscht aber
+  nichts. Der Schalter lässt sich jederzeit aus- und zurücksetzen.
+- **Prüfung im Export:** CSV und Excel tragen die Spalten „Prüfung“ (sicher,
+  bestätigt, aussortiert, offen) und „Prüfzeit“ (UTC).
 - **Z-Stapel:** Maximum-, Summen- oder Mittelwertprojektion und
   Orthogonalansicht XZ/YZ an der Mausposition.
 - **Kanäle:** Rot, Grün und Blau einzeln mit eigener Farbe (LUT) und eigenem
@@ -113,7 +123,7 @@ Die neue App baut auf derselben Idee auf.
   werden später außerhalb des Programms trainiert.
 - **Export:** Messwerte als CSV, Objekte als echtes Excel, Statistik als CSV,
   kontrolliertes Bild als PNG, PDF-Bericht mit Prüfzahlen und Abbildung als PDF
-  oder SVG mit Maßstabsbalken
+  oder SVG mit Maßstabsbalken. CSV und Excel enthalten Prüfung und Prüfzeit.
 - **Release:** Jeder Push auf `main` baut automatisch die nächste Alpha mit
   beiden EXEs und dem Handbuch.
 - **Alles lokal:** Die Bilder und Markierungen werden nicht hochgeladen.
@@ -278,7 +288,7 @@ Der Workflow **Alpha Release** macht das automatisch:
    Bildern:
    - `analizez-windows-x86_64.exe` (portable, native App ohne Konsole)
    - `analizez-windows-x86_64-console.exe` (gleiche App mit Konsolenfenster)
-   - `analizez-handbuch.pdf` (deutsches Handbuch, zehn Seiten)
+   - `analizez-handbuch.pdf` (deutsches Handbuch, elf Seiten)
 5. Er stößt den Workflow **Web-App** an, damit die Browser-Version dieselbe
    Nummer bekommt.
 

@@ -108,6 +108,67 @@ impl ReviewSummary {
     }
 }
 
+/// Per-object review state for exports. Indexed by blob id.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewState {
+    /// A stable object the detector counted without a question.
+    Sure,
+    /// An uncertain candidate without a decision yet.
+    #[default]
+    Open,
+    Confirmed,
+    Rejected,
+}
+
+impl ReviewState {
+    pub fn de(self) -> &'static str {
+        match self {
+            Self::Sure => "sicher",
+            Self::Open => "offen",
+            Self::Confirmed => "bestätigt",
+            Self::Rejected => "aussortiert",
+        }
+    }
+
+    pub fn en(self) -> &'static str {
+        match self {
+            Self::Sure => "sure",
+            Self::Open => "open",
+            Self::Confirmed => "confirmed",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
+/// Build the per-object state list for CSV and Excel. The result is indexed by
+/// blob id; objects the report does not mention stay `Open`.
+pub fn states(report: &ReviewReport, decisions: &[Option<bool>]) -> Vec<ReviewState> {
+    let length = report
+        .sure_ids
+        .iter()
+        .copied()
+        .chain(report.uncertain.iter().map(|candidate| candidate.blob_id))
+        .max()
+        .map(|id| id + 1)
+        .unwrap_or(0);
+    let mut out = vec![ReviewState::Open; length];
+    for id in &report.sure_ids {
+        if let Some(state) = out.get_mut(*id) {
+            *state = ReviewState::Sure;
+        }
+    }
+    for candidate in &report.uncertain {
+        if let Some(state) = out.get_mut(candidate.blob_id) {
+            *state = match decisions.get(candidate.blob_id).copied().flatten() {
+                Some(true) => ReviewState::Confirmed,
+                Some(false) => ReviewState::Rejected,
+                None => ReviewState::Open,
+            };
+        }
+    }
+    out
+}
+
 /// Classify objects without changing the detector result.
 ///
 /// Rules are deliberately conservative: a near limit is a question, not a
@@ -396,6 +457,39 @@ mod tests {
         let summary = summary(&report, &[None, None, None]);
         assert_eq!(summary.open, 1);
         assert_eq!(summary.final_count(), 1);
+    }
+
+    #[test]
+    fn export_states_follow_the_decisions() {
+        let mut split = blob(2, 20.0, 0.9, 0.95, 120.0);
+        split.estimated = true;
+        let mut border = blob(3, 20.0, 0.9, 0.95, 120.0);
+        border.border = true;
+        let kept = Params {
+            exclude_border: false,
+            ..params()
+        };
+        let report = review(
+            &result(vec![blob(1, 20.0, 0.9, 0.95, 120.0), split, border]),
+            &kept,
+            None,
+        );
+        let states = states(&report, &[None, None, Some(true), Some(false)]);
+        assert_eq!(states[1], ReviewState::Sure);
+        assert_eq!(states[2], ReviewState::Confirmed);
+        assert_eq!(states[3], ReviewState::Rejected);
+        assert_eq!(states.len(), 4);
+    }
+
+    #[test]
+    fn export_state_defaults_to_open_without_a_decision() {
+        let mut split = blob(1, 20.0, 0.9, 0.95, 120.0);
+        split.estimated = true;
+        let report = review(&result(vec![split]), &params(), None);
+        let states = states(&report, &[]);
+        // Indexed by blob id, so id 1 sits at index 1.
+        assert_eq!(states.len(), 2);
+        assert_eq!(states[1], ReviewState::Open);
     }
 
     #[test]

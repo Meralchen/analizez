@@ -139,11 +139,12 @@ pub fn pdf(
     } else {
         lines.push(
             lf!(
-                "Maßstab: nicht gesetzt (Angaben in Pixel)",
-                "Scale: not set (values in pixels)"
+                "WARNUNG: Kein Maßstab in der Datei. Alle Längenwerte sind Pixel. Dichte, Volumen und µm-Angaben sind nicht berechenbar.",
+                "WARNING: The file has no scale. All lengths are pixels. Density, volume and µm values cannot be calculated."
             )
             .to_string(),
         );
+        lines.push(String::new());
     }
     lines.push(lf!(
         "Schwelle: {} Offset | Polarität: {} | Kanal: {}",
@@ -818,6 +819,32 @@ mod tests {
         assert!(data.starts_with(b"%PDF-1.4"));
         assert!(data.ends_with(b"%%EOF\n"));
         assert!(data.windows(4).any(|window| window == b"xref"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn missing_scale_is_a_warning_in_the_report() {
+        let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
+        let stats = ImageStats::default();
+        let path =
+            std::env::temp_dir().join(format!("analizez-report-noscale-{}.pdf", std::process::id()));
+        pdf(
+            &path,
+            "test.png",
+            &image,
+            &[],
+            &stats,
+            &Params::default(),
+            1.0,
+            None,
+            "Testmethoden.",
+            Lang::De,
+            &ReportExtras::default(),
+        )
+        .expect("pdf");
+        let data = std::fs::read(&path).expect("read pdf");
+        assert!(data.windows(7).any(|window| window == b"WARNUNG"));
+        assert!(data.windows(5).any(|window| window == b"Pixel"));
         let _ = std::fs::remove_file(path);
     }
 

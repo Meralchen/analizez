@@ -6,6 +6,7 @@ use crate::export;
 use crate::help;
 use crate::image_view::{ImageState, RoiTool};
 use crate::import;
+use crate::learning::Learning;
 use crate::project::{self, Project};
 use crate::protocol::{LoadedProtocol, Protocol, ProtocolWarning, Template};
 use crate::report;
@@ -14,11 +15,13 @@ use crate::update::UpdateChecker;
 use analizez_core::{
     channels::{self, ChannelMode, ChannelSetting, Lut, MathChannel, MathOp},
     image_stats, protein_stats, Blob, Channel, CloudStats, ColocOptions, ColocResult, ColocStats,
-    Comparison, ImageStats, MethodComparison, MultiComparison, ObjectPearson, PairedComparison,
-    Params, Polarity, ProfilePoint, ProteinStats, Qc, RipleyPoint, Roi, RoiSet, Uniformity,
+    Comparison, Denoise, EnhanceSettings, ImageStats, MethodComparison, MultiComparison,
+    ObjectPearson, PairedComparison, Params, Polarity, ProfilePoint, ProteinStats, Qc,
+    RipleyPoint, Roi, RoiSet, Uniformity,
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
+    self, Align, Align2, Color32, ColorImage, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
+    TextureOptions, Ui,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -58,6 +61,16 @@ struct Session {
     channel_mode: String,
     #[serde(default)]
     coloc_options: ColocOptions,
+    #[serde(default)]
+    enhance: EnhanceSettings,
+    #[serde(default = "default_true")]
+    enhance_preview: bool,
+    #[serde(default)]
+    enhance_difference: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_zoom() -> f32 {
@@ -180,6 +193,22 @@ pub struct App {
     left_scroll_reset: bool,
     /// Indexed by blob id. None = still open, Some(true) = object, Some(false) = reject.
     review_decisions: Vec<Option<bool>>,
+    /// Decision time per blob id, as seconds since 1970 (UTC).
+    review_times: Vec<Option<u64>>,
+    /// Learned pre-sort score per blob id for the current run. Higher = more
+    /// likely an object. Only changes the order, never the count.
+    review_priority: Vec<f32>,
+    learning: Learning,
+    enhance: EnhanceSettings,
+    enhance_preview: bool,
+    enhance_difference: bool,
+    enhance_tex: Option<egui::TextureHandle>,
+    enhance_diff_tex: Option<egui::TextureHandle>,
+    enhance_dirty: bool,
+    /// Shows the scale dialog after a file without a scale was loaded.
+    scale_prompt: bool,
+    /// The user explicitly chose pixel values for this image.
+    scale_pixels_ack: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,6 +410,17 @@ impl App {
             review_open: false,
             review_index: 0,
             review_decisions: Vec::new(),
+            review_times: Vec::new(),
+            review_priority: Vec::new(),
+            learning: Learning::new(),
+            enhance: session.enhance,
+            enhance_preview: session.enhance_preview,
+            enhance_difference: session.enhance_difference,
+            enhance_tex: None,
+            enhance_diff_tex: None,
+            enhance_dirty: true,
+            scale_prompt: false,
+            scale_pixels_ack: false,
             left_scroll_reset: false,
         };
         egui_extras::install_image_loaders(&cc.egui_ctx);
@@ -1019,6 +1059,72 @@ impl App {
                         }
 
                         ui.separator();
+                        section_title(ui, &tf!("BILD VERBESSERN", "IMPROVE IMAGE"));
+                        ui.label(
+                            RichText::new(tf!(
+                                "Nur Vorschau. Gemessen wird immer das Originalbild.",
+                                "Preview only. Measurement always uses the original image."
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                        let mut enhance_changed = false;
+                        let mut sharpen = self.enhance.sharpen * 100.0;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut sharpen, 0.0..=100.0)
+                                    .text(tf!("Schärfen", "Sharpen"))
+                                    .suffix(" %")
+                                    .max_decimals(0),
+                            )
+                            .changed()
+                        {
+                            self.enhance.sharpen = sharpen / 100.0;
+                            enhance_changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(tf!("Entrauschen", "Denoise"));
+                            let mut denoise = self.enhance.denoise;
+                            egui::ComboBox::from_id_salt("denoise")
+                                .selected_text(denoise_label(denoise, self.lang))
+                                .show_ui(ui, |ui| {
+                                    for value in [Denoise::Off, Denoise::Light, Denoise::Medium] {
+                                        ui.selectable_value(
+                                            &mut denoise,
+                                            value,
+                                            denoise_label(value, self.lang),
+                                        );
+                                    }
+                                });
+                            if denoise != self.enhance.denoise {
+                                self.enhance.denoise = denoise;
+                                enhance_changed = true;
+                            }
+                        });
+                        if ui
+                            .checkbox(&mut self.enhance_preview, tf!("Vorschau", "Preview"))
+                            .changed()
+                        {
+                            enhance_changed = true;
+                        }
+                        if ui
+                            .checkbox(
+                                &mut self.enhance_difference,
+                                tf!("Differenzbild", "Difference image"),
+                            )
+                            .on_hover_text(tf!(
+                                "Zeigt, was Schärfen und Entrauschen am Bild ändern",
+                                "Shows what sharpening and denoising change in the image"
+                            ))
+                            .changed()
+                        {
+                            enhance_changed = true;
+                        }
+                        if enhance_changed {
+                            self.enhance_dirty = true;
+                        }
+
+                        ui.separator();
                         section_title(ui, crate::text::t("MASSSTAB"));
                         ui.horizontal(|ui| {
                             ui.label(crate::text::t("µm pro Pixel"));
@@ -1037,6 +1143,32 @@ impl App {
                                 image.scale_source.as_str()
                             };
                             ui.label(RichText::new(scale_source_label(source)).small().weak());
+                            if image.scale_file.is_none() {
+                                ui.add_space(2.0);
+                                ui.colored_label(
+                                    Color32::from_rgb(196, 120, 30),
+                                    tf!(
+                                        "Kein Maßstab in dieser Datei. Alle Werte sind Pixel.",
+                                        "This file has no scale. All values are pixels."
+                                    ),
+                                );
+                                if !self.scale_pixels_ack
+                                    && ui
+                                        .small_button(tf!(
+                                            "Ohne Maßstab in Pixeln rechnen",
+                                            "Calculate in pixels without a scale"
+                                        ))
+                                        .clicked()
+                                {
+                                    self.scale_pixels_ack = true;
+                                    self.scale_prompt = false;
+                                    self.status = tf!(
+                                        "Kein Maßstab: Werte in Pixeln. Für µm-Angaben Maßstab eintragen.",
+                                        "No scale: values in pixels. Enter a scale for µm values."
+                                    )
+                                    .to_string();
+                                }
+                            }
                         }
                         let calibrating =
                             self.image.as_ref().is_some_and(|image| image.calibrating);
@@ -1414,6 +1546,73 @@ impl App {
                         }
 
                         ui.separator();
+                        section_title(ui, &tf!("AUS DER PRÜFLISTE LERNEN", "LEARN FROM REVIEW"));
+                        let mut learning_enabled = self.learning.enabled();
+                        if ui
+                            .add_enabled(
+                                self.learning.ready(),
+                                egui::Checkbox::new(
+                                    &mut learning_enabled,
+                                    tf!(
+                                        "Aus meinen Entscheidungen vorsortieren",
+                                        "Pre-sort from my decisions"
+                                    ),
+                                ),
+                            )
+                            .on_hover_text(tf!(
+                                "Ändert nur die Reihenfolge in der Prüfliste. Kein Objekt wird gelöscht.",
+                                "Only changes the order in the review list. No object is deleted."
+                            ))
+                            .changed()
+                        {
+                            self.learning.set_enabled(learning_enabled);
+                            self.refresh_learning_order();
+                        }
+                        ui.label(
+                            RichText::new(tf!(
+                                "{} Entscheidungen gelernt · {} bestätigt, {} aussortiert",
+                                "{} decisions learned · {} confirmed, {} rejected",
+                                self.learning.count(),
+                                self.learning.confirmed(),
+                                self.learning.rejected()
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                        if !self.learning.ready() {
+                            ui.label(
+                                RichText::new(tf!(
+                                    "Noch zu wenig: mindestens 4 bestätigte und 4 aussortierte Objekte nötig.",
+                                    "Not enough yet: at least 4 confirmed and 4 rejected objects are needed."
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        if ui
+                            .add_enabled(
+                                self.learning.count() > 0,
+                                egui::Button::new(tf!("Lernen zurücksetzen", "Reset learning")),
+                            )
+                            .clicked()
+                        {
+                            self.learning.reset();
+                            self.review_priority.clear();
+                            self.status = tf!(
+                                "Lernstand gelöscht. Die Prüfliste ist wieder in Bildreihenfolge.",
+                                "Learning data deleted. The review list is back in image order."
+                            )
+                            .to_string();
+                        }
+                        if !self.learning.status().is_empty() {
+                            ui.label(
+                                RichText::new(self.learning.status())
+                                    .small()
+                                    .color(Color32::from_rgb(196, 120, 30)),
+                            );
+                        }
+
+                        ui.separator();
                         section_title(ui, crate::text::t("ERKENNUNG"));
                         let mut rerun = false;
                         ui.horizontal(|ui| {
@@ -1686,11 +1885,23 @@ impl App {
         let report =
             analizez_core::review(result, &self.params, self.threshold_uniformity.as_ref());
         let blobs = result.blobs.clone();
+        let image_name = image.name.clone();
         let texture = image.texture.clone();
         let lang = self.lang;
         let mut decisions = self.review_decisions.clone();
         let mut summary = analizez_core::review_summary(&report, &decisions);
-        let candidates = report.uncertain.clone();
+        let mut candidates = report.uncertain.clone();
+        let learning_active = self.learning.enabled() && self.learning.ready();
+        if learning_active {
+            candidates.sort_by(|a, b| {
+                let score_a = self.review_priority.get(a.blob_id).copied().unwrap_or(0.0);
+                let score_b = self.review_priority.get(b.blob_id).copied().unwrap_or(0.0);
+                score_b
+                    .partial_cmp(&score_a)
+                    .unwrap_or(Ordering::Equal)
+                    .then_with(|| a.blob_id.cmp(&b.blob_id))
+            });
+        }
         if candidates.is_empty() {
             self.review_index = 0;
         } else {
@@ -1734,6 +1945,17 @@ impl App {
                         .small(),
                     );
                 });
+                if learning_active {
+                    ui.label(
+                        RichText::new(tf!(
+                            "Vorsortiert aus {} Entscheidungen. Die Reihenfolge ändert nur die Ansicht; offene Kandidaten bleiben in der Liste.",
+                            "Pre-sorted from {} decisions. The order only changes the view; open candidates stay in the list.",
+                            self.learning.count()
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                }
                 if !report.image_warnings.is_empty() {
                     for warning in &report.image_warnings {
                         ui.label(
@@ -1843,6 +2065,28 @@ impl App {
                 for reason in &candidate.reasons {
                     ui.label(RichText::new(format!("• {}", if lang == analizez_core::Lang::De { reason.de() } else { reason.en() })).small());
                 }
+                if learning_active {
+                    let score = self
+                        .review_priority
+                        .get(candidate.blob_id)
+                        .copied()
+                        .unwrap_or(0.0);
+                    ui.label(
+                        RichText::new(if score >= 0.0 {
+                            tf!(
+                                "Vorsortierung: eher Objekt",
+                                "Pre-sort: likely an object"
+                            )
+                        } else {
+                            tf!(
+                                "Vorsortierung: eher kein Objekt",
+                                "Pre-sort: likely not an object"
+                            )
+                        })
+                        .small()
+                        .weak(),
+                    );
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
@@ -1886,6 +2130,18 @@ impl App {
             }
             decisions[id] = Some(accepted);
             self.review_decisions = decisions;
+            if let Some(blob) = blobs.iter().find(|blob| blob.id == id) {
+                self.learning.record(
+                    &image_name,
+                    id,
+                    analizez_core::review_features(blob),
+                    accepted,
+                );
+                if self.review_times.len() <= id {
+                    self.review_times.resize(id + 1, None);
+                }
+                self.review_times[id] = Some(now_secs());
+            }
             summary = analizez_core::review_summary(&report, &self.review_decisions);
             if let Some(image) = &mut self.image {
                 image.selected = Some(id);
@@ -2579,6 +2835,17 @@ impl App {
             );
         }
         let channel_tex = image.channel_tex.clone();
+        let enhanced = if self.enhance_preview {
+            self.enhance_tex.clone()
+        } else {
+            None
+        };
+        let difference = if self.enhance_difference {
+            self.enhance_diff_tex.clone()
+        } else {
+            None
+        };
+        let display = difference.as_ref().or(enhanced.as_ref()).or(channel_tex.as_ref());
         image.stage(
             ui,
             &result.blobs,
@@ -2588,8 +2855,18 @@ impl App {
             self.show_ids,
             &self.status,
             self.blind,
-            channel_tex.as_ref(),
+            display,
         );
+        if self.enhance.active() && (self.enhance_preview || self.enhance_difference) {
+            ui.label(
+                RichText::new(tf!(
+                    "Bildvorschau verbessert. Messung und Export nutzen das Originalbild.",
+                    "Image preview enhanced. Measurement and export use the original image."
+                ))
+                .small()
+                .weak(),
+            );
+        }
         if let Some(run) = &self.example {
             example_panel(ui, run);
         }
@@ -2681,6 +2958,10 @@ impl App {
         ui.add_space(8.0);
         let base = base_name(&image.name);
         let params = self.params.clone();
+        let review_report =
+            analizez_core::review(&result, &params, self.threshold_uniformity.as_ref());
+        let review_states = analizez_core::review_states(&review_report, &self.review_decisions);
+        let review_times = self.review_times.clone();
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
@@ -2694,7 +2975,15 @@ impl App {
                     .add_filter(crate::text::t("CSV-Tabelle"), &["csv"])
                     .save_file()
                 {
-                    match export::csv(&path, &result.blobs, factor, unit, &self.group) {
+                    match export::csv(
+                        &path,
+                        &result.blobs,
+                        factor,
+                        unit,
+                        &self.group,
+                        &review_states,
+                        &review_times,
+                    ) {
                         Ok(()) => self.status = tf!(
                             "Gespeichert: {}",
                             "Saved: {}",
@@ -2769,7 +3058,15 @@ impl App {
                     .add_filter("Excel", &["xlsx"])
                     .save_file()
                 {
-                    match export::xlsx_objects(&path, &result.blobs, factor, unit, &self.group) {
+                    match export::xlsx_objects(
+                        &path,
+                        &result.blobs,
+                        factor,
+                        unit,
+                        &self.group,
+                        &review_states,
+                        &review_times,
+                    ) {
                         Ok(()) => self.status = tf!("Gespeichert: {}", "Saved: {}", path.display()),
                         Err(error) => self.status = crate::text::error(&error),
                     }
@@ -3075,6 +3372,168 @@ impl App {
         );
     }
 
+    /// Recompute the display textures for the preview. The original image and
+    /// the measurement result are not touched.
+    fn refresh_enhance(&mut self, ctx: &egui::Context) {
+        self.enhance_dirty = false;
+        if !self.enhance.active() || (!self.enhance_preview && !self.enhance_difference) {
+            self.enhance_tex = None;
+            self.enhance_diff_tex = None;
+            return;
+        }
+        let Some(image) = &self.image else {
+            self.enhance_tex = None;
+            self.enhance_diff_tex = None;
+            return;
+        };
+        let (width, height) = image.image.dimensions();
+        let preview_w = ((width as f32 * image.preview_scale).round() as u32).clamp(1, width.max(1));
+        let preview_h =
+            ((height as f32 * image.preview_scale).round() as u32).clamp(1, height.max(1));
+        let preview = if preview_w < width || preview_h < height {
+            image::imageops::resize(
+                &image.image,
+                preview_w,
+                preview_h,
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            image.image.clone()
+        };
+        let enhanced = analizez_core::enhance(&preview, &self.enhance);
+        let difference = analizez_core::enhance_difference(&preview, &enhanced);
+        self.enhance_tex = Some(ctx.load_texture(
+            "enhanced",
+            ColorImage::from_rgba_unmultiplied(
+                [preview_w as usize, preview_h as usize],
+                enhanced.as_raw(),
+            ),
+            TextureOptions::LINEAR,
+        ));
+        self.enhance_diff_tex = Some(ctx.load_texture(
+            "enhanced-difference",
+            ColorImage::from_rgba_unmultiplied(
+                [preview_w as usize, preview_h as usize],
+                difference.as_raw(),
+            ),
+            TextureOptions::LINEAR,
+        ));
+    }
+
+    /// Recompute the learned order for the current run. Called after a new
+    /// measurement and when the switch is used, not after every decision, so
+    /// the list does not jump while the sister works.
+    fn refresh_learning_order(&mut self) {
+        let priority = if self.learning.enabled() {
+            match (self.learning.model(), self.image.as_ref()) {
+                (Some(model), Some(image)) => image
+                    .result
+                    .as_ref()
+                    .map(|result| {
+                        result
+                            .blobs
+                            .iter()
+                            .map(|blob| model.score(analizez_core::review_features(blob)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        self.review_priority = priority;
+    }
+
+    fn scale_window(&mut self, ctx: &egui::Context) {
+        if !self.scale_prompt {
+            return;
+        }
+        if self
+            .image
+            .as_ref()
+            .map_or(true, |image| image.scale_file.is_some())
+        {
+            self.scale_prompt = false;
+            return;
+        }
+
+        let mut open = true;
+        let mut apply = false;
+        let mut pixels = false;
+        let mut draw = false;
+        egui::Window::new(tf!("Maßstab fehlt", "Scale missing"))
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(470.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(tf!(
+                        "Diese Datei bringt keinen Maßstab mit.",
+                        "This file has no scale."
+                    ))
+                    .strong(),
+                );
+                ui.label(tf!(
+                    "Ohne Maßstab rechnet das Programm in Pixeln. Durchmesser und Fläche bleiben vergleichbar, aber Dichte, Volumen und µm-Angaben sind nicht möglich.",
+                    "Without a scale the program calculates in pixels. Diameter and area stay comparable, but density, volume and µm values are not possible."
+                ));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(tf!("µm pro Pixel", "µm per pixel"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.scale_input)
+                            .desired_width(90.0),
+                    );
+                    if ui.button(tf!("Übernehmen", "Apply")).clicked() {
+                        apply = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(tf!("Maßstab zeichnen", "Draw scale")).clicked() {
+                        draw = true;
+                    }
+                    if ui
+                        .button(tf!(
+                            "Ohne Maßstab in Pixeln rechnen",
+                            "Calculate in pixels without a scale"
+                        ))
+                        .clicked()
+                    {
+                        pixels = true;
+                    }
+                });
+            });
+
+        if apply {
+            self.apply_scale_text(ctx);
+            if self
+                .image
+                .as_ref()
+                .is_some_and(|image| image.scale_file.is_some())
+            {
+                self.scale_prompt = false;
+                self.scale_pixels_ack = false;
+            }
+        } else if draw {
+            self.scale_prompt = false;
+            self.start_calibration();
+        } else if pixels {
+            self.scale_prompt = false;
+            self.scale_pixels_ack = true;
+            self.status = tf!(
+                "Kein Maßstab: Werte in Pixeln. Für µm-Angaben Maßstab eintragen.",
+                "No scale: values in pixels. Enter a scale for µm values."
+            )
+            .to_string();
+        } else if !open {
+            self.scale_prompt = false;
+        }
+    }
+
     fn run_analysis(&mut self, ctx: &egui::Context) {
         let Some(image) = self.image.as_mut() else {
             return;
@@ -3135,10 +3594,26 @@ impl App {
                     )
                 };
                 let review_len = result.blobs.len() + 1;
+                let priority = if self.learning.enabled() {
+                    self.learning
+                        .model()
+                        .map(|model| {
+                            result
+                                .blobs
+                                .iter()
+                                .map(|blob| model.score(analizez_core::review_features(blob)))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 image.result = Some(result);
+                self.review_priority = priority;
                 image.cloud = Some(cloud);
                 image.qc = Some(qc);
                 self.review_decisions = vec![None; review_len];
+                self.review_times = vec![None; review_len];
                 self.review_index = 0;
                 self.review_open = false;
                 image.ai_flags.clear();
@@ -4643,6 +5118,7 @@ impl App {
         self.coloc = None;
         self.set_size_fields();
         self.status = crate::text::t("Bild geladen. Suche Kügelchen …").to_string();
+        self.enhance_dirty = true;
 
         if let Some((scale, source)) = self.image.as_ref().and_then(|image| {
             image.meta.as_ref().and_then(|meta| {
@@ -4661,6 +5137,12 @@ impl App {
         {
             self.apply_scale(None, "kein Maßstab", ctx, false);
         }
+        let has_scale = self
+            .image
+            .as_ref()
+            .is_some_and(|image| image.scale_file.is_some());
+        self.scale_prompt = !has_scale;
+        self.scale_pixels_ack = false;
         self.run_analysis(ctx);
     }
 
@@ -4696,6 +5178,7 @@ impl App {
         }
         self.protein = None;
         self.coloc = None;
+        self.enhance_dirty = true;
         self.run_analysis(ctx);
     }
 
@@ -4796,6 +5279,9 @@ impl App {
             examples.len(),
             example.truth.count
         );
+        self.enhance_dirty = true;
+        self.scale_prompt = false;
+        self.scale_pixels_ack = false;
         self.run_analysis(ctx);
     }
 
@@ -4863,6 +5349,9 @@ impl App {
         self.calib_length.clear();
         self.set_size_fields();
         self.status = crate::text::t("Beispielbild mit Wolken. Analyse läuft …").to_string();
+        self.scale_prompt = false;
+        self.scale_pixels_ack = false;
+        self.enhance_dirty = true;
         self.run_analysis(ctx);
     }
 
@@ -4882,6 +5371,12 @@ impl App {
         self.calib_length.clear();
         self.min_size_text.clear();
         self.max_size_text.clear();
+        self.scale_prompt = false;
+        self.scale_pixels_ack = false;
+        self.enhance_tex = None;
+        self.enhance_diff_tex = None;
+        self.review_priority.clear();
+        self.review_times.clear();
     }
 
     fn apply_scale_text(&mut self, ctx: &egui::Context) {
@@ -4898,6 +5393,9 @@ impl App {
             image.scale_file = value;
             image.scale_source = source.to_string();
             self.scale_input = value.map(fmt_input).unwrap_or_default();
+            if value.is_some() {
+                self.scale_pixels_ack = false;
+            }
         }
         self.set_size_fields();
         if rerun {
@@ -5132,6 +5630,7 @@ impl App {
         image.texture = texture;
         image.result = None;
         self.flat_field = true;
+        self.enhance_dirty = true;
         self.run_analysis(ctx);
         self.status = tf!(
             "Flat-Field angewendet (Radius {} px).",
@@ -5155,6 +5654,7 @@ impl App {
         image.texture = texture;
         image.result = None;
         self.flat_field = false;
+        self.enhance_dirty = true;
         self.run_analysis(ctx);
         self.status = crate::text::t("Flat-Field aus: Originalbild wiederhergestellt.").to_string();
     }
@@ -6577,12 +7077,16 @@ impl eframe::App for App {
         self.flat_preview_window(ctx);
         self.protocol_preview_window(ctx);
         self.confirm_reset_window(ctx);
+        self.scale_window(ctx);
         self.review_window(ctx);
         self.top_bar(ctx);
         match self.tab {
             Tab::Analyse => self.left_panel(ctx),
             Tab::Ki => self.ai_panel(ctx),
             Tab::Qc => {}
+        }
+        if self.enhance_dirty {
+            self.refresh_enhance(ctx);
         }
         self.measurement_panel(ctx);
         self.bottom_bars(ctx);
@@ -6648,6 +7152,9 @@ impl eframe::App for App {
             zoom: self.zoom,
             channel_mode: channel_mode_key(self.channel_mode).to_string(),
             coloc_options: self.coloc_options.clone(),
+            enhance: self.enhance,
+            enhance_preview: self.enhance_preview,
+            enhance_difference: self.enhance_difference,
         };
         if let Ok(text) = serde_json::to_string(&session) {
             storage.set_string(SESSION_KEY, text);
@@ -7613,6 +8120,20 @@ fn base_name(name: &str) -> String {
     }
 }
 
+fn denoise_label(value: Denoise, lang: analizez_core::Lang) -> &'static str {
+    match lang {
+        analizez_core::Lang::De => value.de(),
+        analizez_core::Lang::En => value.en(),
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
 fn polarity_label(value: &Polarity) -> &'static str {
     match value {
         Polarity::Auto => crate::text::t("Automatisch"),
@@ -7745,6 +8266,9 @@ mod tests {
             zoom: 100.0,
             channel_mode: "original".to_string(),
             coloc_options: ColocOptions::default(),
+            enhance: EnhanceSettings::default(),
+            enhance_preview: true,
+            enhance_difference: false,
         };
         let text = serde_json::to_string(&session).expect("session");
         let back: Session = serde_json::from_str(&text).expect("session back");
