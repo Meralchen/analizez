@@ -370,8 +370,9 @@ impl App {
                                     self.reload_page(ctx);
                                 }
                                 ui.label(
-                                    RichText::new(format!(
+                                    RichText::new(tf!(
                                         "{} Ebenen · Ebene {} von {}",
+                                        "{} planes · plane {} of {}",
                                         self.pages,
                                         self.page + 1,
                                         self.pages
@@ -425,9 +426,9 @@ impl App {
                             if let Some(image) = &self.image {
                                 ui.add_space(2.0);
                                 ui.label(
-                                    RichText::new(
+                                    RichText::new(crate::text::t(
                                         "Zwei Punkte auf einer bekannten Strecke setzen.",
-                                    )
+                                    ))
                                     .small(),
                                 );
                                 let readout = match image.calib_points.len() {
@@ -578,9 +579,13 @@ impl App {
                             });
                             ui.label(
                                 RichText::new(if tool == Some(RoiTool::Freehand) {
-                                    "Klicken setzt Punkte, Doppelklick schließt das Polygon."
+                                    crate::text::t(
+                                        "Klicken setzt Punkte, Doppelklick schließt das Polygon.",
+                                    )
                                 } else {
-                                    "Im Bild aufziehen. Mehrere Regionen sind möglich."
+                                    crate::text::t(
+                                        "Im Bild aufziehen. Mehrere Regionen sind möglich.",
+                                    )
                                 })
                                 .small()
                                 .weak(),
@@ -759,7 +764,7 @@ impl App {
                                         .selectable_value(
                                             &mut self.params.polarity,
                                             Polarity::Auto,
-                                            "Automatisch",
+                                            crate::text::t("Automatisch"),
                                         )
                                         .clicked()
                                     {
@@ -769,7 +774,7 @@ impl App {
                                         .selectable_value(
                                             &mut self.params.polarity,
                                             Polarity::Dark,
-                                            "Dunkle Kügelchen auf hell",
+                                            crate::text::t("Dunkle Kügelchen auf hell"),
                                         )
                                         .clicked()
                                     {
@@ -779,7 +784,7 @@ impl App {
                                         .selectable_value(
                                             &mut self.params.polarity,
                                             Polarity::Bright,
-                                            "Helle Kügelchen auf dunkel",
+                                            crate::text::t("Helle Kügelchen auf dunkel"),
                                         )
                                         .clicked()
                                     {
@@ -875,7 +880,7 @@ impl App {
                                             .selectable_value(
                                                 &mut self.params.channel,
                                                 value,
-                                                label,
+                                                crate::text::t(label),
                                             )
                                             .clicked()
                                         {
@@ -1214,8 +1219,9 @@ impl App {
         if let Some(scores) = &scores {
             let accepted = image.ai_flags.iter().filter(|value| **value).count();
             ui.label(
-                RichText::new(format!(
+                RichText::new(tf!(
                     "KI-Vergleich: {accepted} von {} Kandidaten akzeptiert · grün = akzeptiert, rot = vom Modell verworfen",
+                    "AI comparison: {accepted} of {} candidates accepted · green = accepted, red = rejected by the model",
                     result.blobs.len()
                 ))
                 .small()
@@ -1266,13 +1272,13 @@ impl App {
                 if let Some(protein) = &protein {
                     metric(
                         ui,
-                        "Protein Verhältnis",
+                        crate::text::t("Protein Verhältnis"),
                         &fmt_de(protein.ratio, 2),
                         "×",
                     );
                     metric(
                         ui,
-                        "Positive Tröpfchen",
+                        crate::text::t("Positive Tröpfchen"),
                         &fmt_de(protein.positive_fraction * 100.0, 1),
                         "%",
                     );
@@ -1685,8 +1691,9 @@ impl App {
         }
         if let Some(stats) = self.protein.clone() {
             ui.label(
-                RichText::new(format!(
+                RichText::new(tf!(
                     "Innen {:.0} · Hintergrund {:.0} · Verhältnis {:.2} · positiv {}/{} ({:.0} %)",
+                    "Inside {:.0} · background {:.0} · ratio {:.2} · positive {}/{} ({:.0} %)",
                     stats.mean_inside,
                     stats.mean_background,
                     stats.ratio,
@@ -3282,8 +3289,9 @@ fn histogram(ui: &mut Ui, values: &[f32], unit: &str, count: usize) {
             );
         }
         ui.label(
-            RichText::new(format!(
+            RichText::new(tf!(
                 "n = {} · Median {} {} · Klasse {} {}",
+                "n = {} · median {} {} · class {} {}",
                 count,
                 fmt_de(percentile(values, 0.5), 2),
                 unit,
@@ -3535,7 +3543,12 @@ fn fmt_de(value: f32, digits: usize) -> String {
     if !value.is_finite() {
         return "–".to_string();
     }
-    format!("{value:.digits$}").replace('.', ",")
+    let text = format!("{value:.digits$}");
+    if crate::text::lang() == crate::text::Lang::En {
+        text
+    } else {
+        text.replace('.', ",")
+    }
 }
 
 fn fmt_input(value: f32) -> String {

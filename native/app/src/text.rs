@@ -83,6 +83,12 @@ pub fn error(text: &str) -> String {
         ("ROI-ZIP speichern fehlgeschlagen: ", "ROI ZIP could not be saved: "),
         ("PDF schreiben fehlgeschlagen: ", "Writing PDF failed: "),
         ("Boxplot speichern fehlgeschlagen: ", "Saving the box plot failed: "),
+        ("Speichern fehlgeschlagen: ", "Saving failed: "),
+        ("Lesen fehlgeschlagen: ", "Reading failed: "),
+        ("JSON-Fehler: ", "JSON error: "),
+        ("JPEG für PDF fehlgeschlagen: ", "JPEG for PDF failed: "),
+        ("Boxplot für PDF fehlgeschlagen: ", "Box plot for PDF failed: "),
+        ("Protokoll ungültig: ", "Invalid protocol: "),
         ("GitHub antwortet mit Fehler ", "GitHub returned error "),
         ("Protokoll ", "Protocol "),
     ] {

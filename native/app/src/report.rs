@@ -1,6 +1,8 @@
 //! Short PDF report with the control image, settings and key numbers.
 
-use analizez_core::{Blob, Comparison, ImageStats, Lang, Params, Qc, RepeatReport};
+use analizez_core::{
+    Blob, Channel, Comparison, ImageStats, Lang, Params, Polarity, Qc, RepeatReport,
+};
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Write;
 use std::path::Path;
@@ -93,11 +95,11 @@ pub fn pdf(
         );
     }
     lines.push(lf!(
-        "Schwelle: {} Offset | Polarität: {:?} | Kanal: {:?}",
-        "Threshold: {} offset | polarity: {:?} | channel: {:?}",
+        "Schwelle: {} Offset | Polarität: {} | Kanal: {}",
+        "Threshold: {} offset | polarity: {} | channel: {}",
         params.threshold_offset,
-        params.polarity,
-        params.channel
+        crate::text::t(polarity_label(&params.polarity)),
+        crate::text::t(channel_label(&params.channel))
     ));
     lines.push(lf!(
         "Filter: min Ø {:.1} px, max Ø {:.1} px, Rundheit {:.2}, Solidität {:.2}",
@@ -583,6 +585,23 @@ mod tests {
         assert!(data.ends_with(b"%%EOF\n"));
         assert!(data.windows(4).any(|window| window == b"xref"));
         let _ = std::fs::remove_file(path);
+    }
+}
+
+fn polarity_label(value: &Polarity) -> &'static str {
+    match value {
+        Polarity::Auto => "Automatisch",
+        Polarity::Dark => "Dunkle Kügelchen auf hell",
+        Polarity::Bright => "Helle Kügelchen auf dunkel",
+    }
+}
+
+fn channel_label(value: &Channel) -> &'static str {
+    match value {
+        Channel::Luma => "Helligkeit",
+        Channel::Red => "Rot",
+        Channel::Green => "Grün",
+        Channel::Blue => "Blau",
     }
 }
 
