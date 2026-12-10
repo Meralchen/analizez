@@ -154,6 +154,10 @@ jobs:
 
             ### Neu in dieser Alpha
 
+            - **Erste Schritte:** vier überspringbare Schritte vom Bild bis zum Ergebnis. Der Zustand bleibt beim nächsten Start erhalten.
+            - **Fehlermeldungen mit Rat:** fehlender Maßstab, unlesbares Bild, zu wenige Objekte, unpassendes Protokoll und gemischte Maßstäbe nennen direkt die nächste Handlung.
+            - **Stapel mit Gruppen:** Unterordner werden automatisch zu Gruppen. Drei CSVs: Objekte, Bilder und eine Zusammenfassung je Gruppe mit Anzahl, Objekten und Mittelwerten.
+            - **Handbuch:** neun Seiten Deutsch, mit Assistent, Statistik, Tabelle, Kanälen, Protokollen, Stapel, CLI und Glossar.
             - **Statistik:** Kruskal-Wallis mit paarweisen Dunn-Vergleichen und Holm-Korrektur, Stichprobengröße je Gruppe, Warnung bei kleinen Gruppen. Gepaarter t-Test und Wilcoxon-Test für zwei Messreihen. Alles im PDF und als CSV.
             - **Objekttabelle:** sortierbar, filterbar, Klick springt zum Objekt, Mehrfachauswahl zeigt Summen.
             - **Kanalansicht:** Rot/Grün/Blau einzeln mit LUT und eigenem Kontrast, Composite und Kanalrechnung A−B oder A/B als Vorschau.
@@ -165,7 +169,7 @@ jobs:
 
             - `analizez-windows-x86_64.exe` – portable App ohne Konsolenfenster.
             - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsole.
-            - `analizez-handbuch.pdf` – Handbuch für die Auswertung.
+            - `analizez-handbuch.pdf` – Handbuch für die Auswertung, neun Seiten.
             - Kein Installer. SmartScreen kann beim ersten Start warnen.
 
             ### Bilder
