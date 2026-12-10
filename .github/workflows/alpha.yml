@@ -35,7 +35,7 @@ jobs:
             echo "Kein Quellpaket vorhanden."
             exit 1
           fi
-          curl -fsSL https://files.catbox.moe/0ekd9u.xz -o analizez-src.tar.xz
+          curl -fsSL https://files.catbox.moe/gx1mrk.xz -o analizez-src.tar.xz
           python - <<'PY'
           import hashlib
           import io
@@ -44,7 +44,7 @@ jobs:
 
           payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
-          expected = "6bb66f534f310a2e7545f90bf3f2a240c678d11b215a9f657f4c8d8dd7589e4e"
+          expected = "ed6d5b0f7883a74352d856d98332e150764d8f6d58a8b2ddb10e7e21c232d1bc"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
@@ -120,6 +120,14 @@ jobs:
             - GraphPad/Prism-CSV mit getrennten Objekt- und Bildwerten.
             - Fiji-CSV als Tabelle mit Spaltenzuordnung und Abweichung pro Kennzahl.
             - Sitzung und Absturz-Wiederherstellung mit Bild, ROIs und Einstellungen.
+
+            ### Screenshots
+
+            ![ROI](https://files.catbox.moe/hpmjrr.png)
+
+            ![Stapel-QC](https://files.catbox.moe/qv8fwh.png)
+
+            ![Flat-Field](https://files.catbox.moe/khoz5p.png)
 
             ### Windows
 
