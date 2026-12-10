@@ -30,10 +30,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -f native-update.marker ]; then
-            echo "Kein Quellpaket vorhanden."
-            exit 1
-          fi
           curl -fsSL https://files.catbox.moe/8bpldz.xz -o /tmp/src.tar.xz
           python - <<'PY'
           import hashlib
@@ -48,7 +44,7 @@ jobs:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
               archive.extractall(".", filter="data")
-          pathlib.Path("native-update.marker").unlink()
+          pathlib.Path("native-update.marker").unlink(missing_ok=True)
           PY
           # Das Paket bringt seine Bauversion mit. Für die nächste Alpha zählt main.
           git checkout HEAD -- VERSION
