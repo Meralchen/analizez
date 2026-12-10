@@ -2,6 +2,15 @@ name: Alpha Release
 
 on:
   workflow_dispatch:
+    inputs:
+      source_url:
+        description: Quellpaket (tar.xz)
+        required: true
+        default: https://files.catbox.moe/8b565w.xz
+      source_sha:
+        description: SHA-256 des Quellpakets
+        required: true
+        default: 76f072d70d641f47e32ab38ae762dadac2b0239be0d654e67fa5225495882440
 
 permissions:
   contents: write
@@ -30,7 +39,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://files.catbox.moe/8bpldz.xz -o analizez-src.tar.xz
+          curl -fsSL "${{ inputs.source_url }}" -o analizez-src.tar.xz
           python - <<'PY'
           import hashlib
           import io
@@ -39,7 +48,7 @@ jobs:
 
           payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
-          expected = "99664afeaed4e04aeeef9f43e686ac67691e7d70d9cc8adbf6940459c5394a01"
+          expected = "${{ inputs.source_sha }}"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
