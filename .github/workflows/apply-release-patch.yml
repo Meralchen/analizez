@@ -1,0 +1,40 @@
+name: Apply release patch
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  apply:
+    name: Quelländerungen nach main übernehmen
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Patch prüfen und main aktualisieren
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cat release-parts/part*.txt | base64 -d | gunzip > /tmp/release.patch
+          echo "2eb6f6bf0ea17d90198471083ce5a6244b725529214030fa2c68692befd08b35  /tmp/release.patch" | sha256sum -c -
+          git fetch origin main release-v0r
+          git checkout -B main origin/main
+          git checkout origin/release-v0r -- release-parts
+          git apply --check /tmp/release.patch
+          git apply /tmp/release.patch
+          rm -rf release-parts
+          git config user.name "Meralchen"
+          git config user.email "67538314+Meralchen@users.noreply.github.com"
+          git add -A
+          git commit -m "Alpha v0.r: Bild verbessern, Lernen, Prüfspalten und Maßstabswarnung"
+          git push origin HEAD:main
+          gh workflow run alpha.yml --ref main
