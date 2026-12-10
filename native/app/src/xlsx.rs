@@ -212,12 +212,14 @@ impl Zip {
         self.data.extend_from_slice(&crc.to_le_bytes());
         self.data.extend_from_slice(&size.to_le_bytes());
         self.data.extend_from_slice(&size.to_le_bytes());
-        self.data.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        self.data
+            .extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
         self.data.extend_from_slice(&0u16.to_le_bytes());
         self.data.extend_from_slice(name_bytes);
         self.data.extend_from_slice(content);
 
-        self.central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        self.central
+            .extend_from_slice(&0x0201_4b50u32.to_le_bytes());
         self.central.extend_from_slice(&20u16.to_le_bytes());
         self.central.extend_from_slice(&20u16.to_le_bytes());
         self.central.extend_from_slice(&0x0800u16.to_le_bytes());
@@ -227,7 +229,8 @@ impl Zip {
         self.central.extend_from_slice(&crc.to_le_bytes());
         self.central.extend_from_slice(&size.to_le_bytes());
         self.central.extend_from_slice(&size.to_le_bytes());
-        self.central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        self.central
+            .extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
         self.central.extend_from_slice(&0u16.to_le_bytes());
         self.central.extend_from_slice(&0u16.to_le_bytes());
         self.central.extend_from_slice(&0u16.to_le_bytes());
@@ -245,8 +248,10 @@ impl Zip {
         self.data.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
         self.data.extend_from_slice(&0u16.to_le_bytes());
         self.data.extend_from_slice(&0u16.to_le_bytes());
-        self.data.extend_from_slice(&(self.count as u16).to_le_bytes());
-        self.data.extend_from_slice(&(self.count as u16).to_le_bytes());
+        self.data
+            .extend_from_slice(&(self.count as u16).to_le_bytes());
+        self.data
+            .extend_from_slice(&(self.count as u16).to_le_bytes());
         self.data.extend_from_slice(&directory_size.to_le_bytes());
         self.data.extend_from_slice(&directory_offset.to_le_bytes());
         self.data.extend_from_slice(&0u16.to_le_bytes());

@@ -33,7 +33,8 @@ pub fn run(folder: &Path, protocol_path: &Path, out: &Path) -> Result<usize, Str
             .find(|candidate| candidate.high_confidence)
             .map(|candidate| (Some(candidate.um_per_px), candidate.source.clone()))
             .unwrap_or((protocol.scale_um_per_px, protocol.scale_source.clone()));
-        let result = analyze_with_intensity(&loaded.image, loaded.intensity.as_deref(), &protocol.params)?;
+        let result =
+            analyze_with_intensity(&loaded.image, loaded.intensity.as_deref(), &protocol.params)?;
         let quality = qc(&loaded.image, &result.blobs, scale.is_some());
         let factor = scale.unwrap_or(1.0);
         for blob in &result.blobs {

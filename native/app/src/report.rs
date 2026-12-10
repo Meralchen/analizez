@@ -30,6 +30,9 @@ pub struct ReportExtras {
     pub fill_holes: bool,
     pub roi_count: usize,
     pub coloc: Option<analizez_core::ColocResult>,
+    /// Counts after the human review. `None` means the report was made without
+    /// a review layer (legacy callers and tests).
+    pub review: Option<analizez_core::ReviewSummary>,
     pub q1_a: f32,
     pub q3_a: f32,
     pub q1_b: f32,
@@ -159,6 +162,17 @@ pub fn pdf(
     ));
     lines.push(String::new());
     lines.push(lf!("Objekte: {}", "Objects: {}", stats.count));
+    if let Some(review) = extras.review {
+        lines.push(lf!(
+            "Prüfung: sicher {} | bestätigt {} | aussortiert {} | offen {} | endgültig {}",
+            "Review: sure {} | confirmed {} | rejected {} | open {} | final {}",
+            review.sure,
+            review.confirmed,
+            review.rejected,
+            review.open,
+            review.final_count()
+        ));
+    }
     lines.push(lf!(
         "Durchmesser: Mittel {:.2} | Median {:.2} | SD {:.2} | CV {:.1} %",
         "Diameter: mean {:.2} | median {:.2} | SD {:.2} | CV {:.1} %",
@@ -374,7 +388,10 @@ pub fn pdf(
     let image_x = (595.0 - shown_w) / 2.0;
     content.push_str(&format!(
         "{:.2} 0 0 {:.2} {:.2} {:.2} cm\n/Im1 Do\nQ\n",
-        shown_w, shown_h, image_x, image_y.max(40.0)
+        shown_w,
+        shown_h,
+        image_x,
+        image_y.max(40.0)
     ));
 
     let mut y = 810.0;
@@ -405,7 +422,7 @@ pub fn pdf(
             stream.extend_from_slice(b"endstream");
             stream
         },
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
         {
             let mut image_obj = format!(
                 "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
@@ -466,7 +483,9 @@ pub fn pdf(
                 comparison.welch_p
             ));
         } else {
-            stat_lines.push(lf!("Kein Gruppenvergleich gesetzt.", "No group comparison set.").to_string());
+            stat_lines.push(
+                lf!("Kein Gruppenvergleich gesetzt.", "No group comparison set.").to_string(),
+            );
         }
         if let Some(multi) = &extras.multi {
             for (index, group) in multi.groups.iter().enumerate() {
@@ -488,8 +507,16 @@ pub fn pdf(
                 multi.kruskal_p
             ));
             for pair in &multi.pairs {
-                let a = extras.group_labels.get(pair.a).map(String::as_str).unwrap_or("?");
-                let b = extras.group_labels.get(pair.b).map(String::as_str).unwrap_or("?");
+                let a = extras
+                    .group_labels
+                    .get(pair.a)
+                    .map(String::as_str)
+                    .unwrap_or("?");
+                let b = extras
+                    .group_labels
+                    .get(pair.b)
+                    .map(String::as_str)
+                    .unwrap_or("?");
                 stat_lines.push(lf!(
                     "{a}-{b}: p roh {:.4} · p Holm {:.4}",
                     "{a}-{b}: raw p {:.4} · Holm p {:.4}",
@@ -675,10 +702,8 @@ mod tests {
             volume: Some((100.0, 3, 150.0)),
             ..Default::default()
         };
-        let path = std::env::temp_dir().join(format!(
-            "analizez-report-box-{}.pdf",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("analizez-report-box-{}.pdf", std::process::id()));
         pdf(
             &path,
             "test.png",
@@ -716,10 +741,8 @@ mod tests {
             group_labels: vec!["A".to_string(), "B".to_string(), "C".to_string()],
             ..Default::default()
         };
-        let path = std::env::temp_dir().join(format!(
-            "analizez-report-stats-{}.pdf",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("analizez-report-stats-{}.pdf", std::process::id()));
         pdf(
             &path,
             "test.png",
@@ -745,10 +768,8 @@ mod tests {
     fn english_report_has_english_headings_and_methods() {
         let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
         let stats = ImageStats::default();
-        let path = std::env::temp_dir().join(format!(
-            "analizez-report-en-{}.pdf",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("analizez-report-en-{}.pdf", std::process::id()));
         pdf(
             &path,
             "test.png",
@@ -778,10 +799,7 @@ mod tests {
     fn writes_a_valid_pdf_header() {
         let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
         let stats = ImageStats::default();
-        let path = std::env::temp_dir().join(format!(
-            "analizez-report-{}.pdf",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("analizez-report-{}.pdf", std::process::id()));
         pdf(
             &path,
             "test.png",
@@ -801,6 +819,17 @@ mod tests {
         assert!(data.ends_with(b"%%EOF\n"));
         assert!(data.windows(4).any(|window| window == b"xref"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn escape_writes_winansi_octal_instead_of_utf8() {
+        let encoded = escape("Größe 15 µm – ±");
+        assert!(encoded.is_ascii(), "PDF text stream must stay ASCII");
+        assert!(encoded.contains("\\337e"), "{encoded}");
+        assert!(encoded.contains("15 \\265m"), "{encoded}");
+        assert!(encoded.contains("\\226"), "{encoded}");
+        assert!(encoded.contains("\\261"), "{encoded}");
+        assert_eq!(escape("a(b)c\\d"), "a\\(b\\)c\\\\d");
     }
 }
 
@@ -862,20 +891,14 @@ fn escape(text: &str) -> String {
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
             '\\' => out.push_str("\\\\"),
-            'ä' => out.push('\u{E4}'),
-            'ö' => out.push('\u{F6}'),
-            'ü' => out.push('\u{FC}'),
-            'Ä' => out.push('\u{C4}'),
-            'Ö' => out.push('\u{D6}'),
-            'Ü' => out.push('\u{DC}'),
-            'ß' => out.push('\u{DF}'),
-            'µ' => out.push('\u{B5}'),
-            '×' => out.push('\u{D7}'),
-            'Ø' => out.push('\u{D8}'),
-            '·' => out.push('\u{B7}'),
-            '–' => out.push('\u{96}'),
             '→' => out.push('>'),
+            // The PDF text stream is written as bytes, not UTF-8. Emit
+            // non-ASCII characters as octal escapes for WinAnsiEncoding.
+            '–' => out.push_str("\\226"),
             character if character.is_ascii() => out.push(character),
+            character if (character as u32) <= 0xFF => {
+                out.push_str(&format!("\\{:03o}", character as u32));
+            }
             _ => out.push('?'),
         }
     }

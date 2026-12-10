@@ -120,8 +120,7 @@ pub fn compare(gray: &[f32], w: usize, h: usize, dark: bool) -> Vec<MethodCompar
             method,
             threshold: value,
             objects: count_objects(&current, w, h),
-            area_percent: current.iter().filter(|value| **value != 0).count() as f32
-                / n as f32
+            area_percent: current.iter().filter(|value| **value != 0).count() as f32 / n as f32
                 * 100.0,
             iou_otsu: iou,
             dice_otsu: dice,
@@ -577,7 +576,10 @@ fn count_objects(mask_data: &[u8], w: usize, h: usize) -> usize {
                 seen[index - w] = true;
                 stack.push(index - w);
             }
-            if y + 1 < h && index + w < mask_data.len() && !seen[index + w] && mask_data[index + w] != 0
+            if y + 1 < h
+                && index + w < mask_data.len()
+                && !seen[index + w]
+                && mask_data[index + w] != 0
             {
                 seen[index + w] = true;
                 stack.push(index + w);

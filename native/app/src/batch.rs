@@ -1,9 +1,7 @@
 //! Folder batch processing with progress, cancel and automatic subfolder groups.
 
 use crate::protocol::Protocol;
-use analizez_core::{
-    analyze_with_intensity, image_stats, qc, read_metadata, Blob, Lang,
-};
+use analizez_core::{analyze_with_intensity, image_stats, qc, read_metadata, Blob, Lang};
 use image::RgbaImage;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -395,8 +393,11 @@ fn run(
             .map_err(|error| format!("CSV schreiben fehlgeschlagen: {error}"))?;
         std::fs::write(folder.join("analizez_bilder.csv"), image_rows)
             .map_err(|error| format!("CSV schreiben fehlgeschlagen: {error}"))?;
-        std::fs::write(folder.join("analizez_gruppen.csv"), group_csv(lang, &groups))
-            .map_err(|error| format!("CSV schreiben fehlgeschlagen: {error}"))?;
+        std::fs::write(
+            folder.join("analizez_gruppen.csv"),
+            group_csv(lang, &groups),
+        )
+        .map_err(|error| format!("CSV schreiben fehlgeschlagen: {error}"))?;
     }
     let _ = tx.send(BatchEvent::Progress {
         done: files.len(),
@@ -495,10 +496,8 @@ mod tests {
     use super::*;
 
     fn temp_root(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "analizez-batch-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("analizez-batch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -506,9 +505,7 @@ mod tests {
 
     fn write_demo(folder: &Path, name: &str) {
         std::fs::create_dir_all(folder).unwrap();
-        analizez_core::demo_image()
-            .save(folder.join(name))
-            .unwrap();
+        analizez_core::demo_image().save(folder.join(name)).unwrap();
     }
 
     #[test]
@@ -523,11 +520,7 @@ mod tests {
             .iter()
             .map(|file| {
                 (
-                    file.path
-                        .file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .to_string(),
+                    file.path.file_name().unwrap().to_string_lossy().to_string(),
                     file.group.clone(),
                 )
             })

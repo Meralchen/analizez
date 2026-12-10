@@ -33,6 +33,8 @@ schreibt Tabellen, es zählt und misst nicht vollständig.
 - nativer Windows-Client mit Rust und egui, ohne WebView und ohne Electron
 - portables Programm (`.exe`); ein Installer ist in dieser nativen Alpha noch
   nicht enthalten
+- dichte Arbeitsfläche mit Menüleiste, linken Panels, Bildfläche, Messpanel,
+  Histogramm und Statuszeile; helles und dunkles Design
 - drei Tabs: **Analyse**, **KI** und **Stapel-QC**
 - dieselbe Auswertung als Web-App
 - automatische Alpha-Releases und eine Update-Prüfung
@@ -63,7 +65,12 @@ Die neue App baut auf derselben Idee auf.
   Messung nur innerhalb, Maske als PNG/TIFF exportierbar.
 - **QC:** Fokus, Belichtung, Maßstab, Objektzahl und Randobjekte pro Bild, mit
   Ampel und Zusammenfassung im PDF-Bericht.
-- **Z-Stapel:** Maximum- oder Summenprojektion und Volumenschätzung.
+- **Prüfliste:** unsichere Kandidaten werden markiert, nicht gelöscht. Geteilte,
+  randnahe, grenzwertige und kontrastschwache Objekte lassen sich als Objekt
+  bestätigen oder aussortieren. Nur sichere und bestätigte Objekte zählen; der
+  Bericht nennt sicher, bestätigt, aussortiert und offen getrennt.
+- **Z-Stapel:** Maximum-, Summen- oder Mittelwertprojektion und
+  Orthogonalansicht XZ/YZ an der Mausposition.
 - **Kanäle:** Rot, Grün und Blau einzeln mit eigener Farbe (LUT) und eigenem
   Kontrast, alle Kanäle als Composite sowie Kanalrechnung A−B und A/B als
   Vorschau. Die Messung nutzt weiter das Originalbild. Einfache Verschiebung
@@ -104,8 +111,9 @@ Die neue App baut auf derselben Idee auf.
   markieren. Ein kleines Modell lernt aus diesen Markierungen und filtert die
   Kandidaten. Die Markierungen lassen sich als CSV exportieren. Größere Modelle
   werden später außerhalb des Programms trainiert.
-- **Export:** Messwerte als CSV, Statistik als CSV, kontrolliertes Bild als PNG,
-  PDF-Bericht
+- **Export:** Messwerte als CSV, Objekte als echtes Excel, Statistik als CSV,
+  kontrolliertes Bild als PNG, PDF-Bericht mit Prüfzahlen und Abbildung als PDF
+  oder SVG mit Maßstabsbalken
 - **Release:** Jeder Push auf `main` baut automatisch die nächste Alpha mit
   beiden EXEs und dem Handbuch.
 - **Alles lokal:** Die Bilder und Markierungen werden nicht hochgeladen.
@@ -246,9 +254,10 @@ alten Befehle; der native Client ist der empfohlene Windows-Weg.
 
 ### Icons
 
-`python scripts/gen_icons.py` schreibt die Icons für die Web-App und die alte
-Tauri-Hülle. Der native Client zeichnet sein „a.“-Logo direkt in der Oberfläche
-und braucht diese Dateien nicht.
+`python scripts/gen_icons.py` schreibt die Icons für Web, Handbuch und die
+native App aus denselben SVG-Quellen. `scripts/check_logo.py` prüft Maße,
+Transparenz und die acht ICO-Größen 16 bis 512. Die native App nutzt die PNG-
+und ICO-Dateien unter `native/app/assets/`.
 
 ## Versionen (Alpha)
 
@@ -301,8 +310,9 @@ Die Idee, das Fiji-Makro und die fachlichen Anforderungen kommen von meiner
 Schwester. Das Projekt wird unter dem GitHub-Konto **Meralchen** veröffentlicht.
 Es wird nicht unter einem Bot- oder Agenten-Konto veröffentlicht.
 
-Die beiden Logo-Versionen (hell und dunkel) liegen als SVG in `web/`. Der native
-Client zeichnet dasselbe Zeichen direkt.
+Die beiden Logo-Versionen (hell und dunkel) liegen als SVG in `web/`; der
+native Client nutzt daraus erzeugte PNG- und ICO-Dateien. Die Form wird beim
+Skalieren nicht verändert.
 
 Der Code steht unter der [MIT-Lizenz](LICENSE). Das ursprüngliche Makro bleibt
 als Referenz erhalten.

@@ -96,12 +96,9 @@ impl Roi {
     /// Bounding box as `(x0, y0, width, height)`.
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         match &self.shape {
-            Shape::Rect { x0, y0, x1, y1 } => (
-                x0.min(*x1),
-                y0.min(*y1),
-                (x1 - x0).abs(),
-                (y1 - y0).abs(),
-            ),
+            Shape::Rect { x0, y0, x1, y1 } => {
+                (x0.min(*x1), y0.min(*y1), (x1 - x0).abs(), (y1 - y0).abs())
+            }
             Shape::Ellipse { cx, cy, rx, ry } => (cx - rx, cy - ry, rx * 2.0, ry * 2.0),
             Shape::Polygon(points) => {
                 if points.is_empty() {
@@ -178,14 +175,15 @@ impl RoiSet {
     pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
         let text = serde_json::to_string_pretty(self)
             .map_err(|error| format!("ROI-Satz JSON fehlgeschlagen: {error}"))?;
-        std::fs::write(path, text).map_err(|error| format!("ROI-Satz speichern fehlgeschlagen: {error}"))
+        std::fs::write(path, text)
+            .map_err(|error| format!("ROI-Satz speichern fehlgeschlagen: {error}"))
     }
 
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("ROI-Satz lesen fehlgeschlagen: {error}"))?;
-        let set: Self = serde_json::from_str(&text)
-            .map_err(|error| format!("ROI-Satz ungültig: {error}"))?;
+        let set: Self =
+            serde_json::from_str(&text).map_err(|error| format!("ROI-Satz ungültig: {error}"))?;
         if set.format != ROI_SET_FORMAT {
             return Err("Das ist kein analizez-ROI-Satz.".to_string());
         }
@@ -426,7 +424,8 @@ mod tests {
         );
         roi.name = "Kern".to_string();
         let set = RoiSet::new(10, 10, &[roi]);
-        let file = std::env::temp_dir().join(format!("analizez-roiset-{}.json", std::process::id()));
+        let file =
+            std::env::temp_dir().join(format!("analizez-roiset-{}.json", std::process::id()));
         set.save(&file).expect("save");
         let loaded = RoiSet::load(&file).expect("load");
         assert_eq!(loaded.rois[0].name, "Kern");
@@ -443,15 +442,19 @@ mod tests {
 
     #[test]
     fn transfer_warns_when_the_aspect_ratio_changes() {
-        let set = RoiSet::new(100, 100, &[Roi::unnamed(
-            Shape::Rect {
-                x0: 10.0,
-                y0: 10.0,
-                x1: 20.0,
-                y1: 20.0,
-            },
-            false,
-        )]);
+        let set = RoiSet::new(
+            100,
+            100,
+            &[Roi::unnamed(
+                Shape::Rect {
+                    x0: 10.0,
+                    y0: 10.0,
+                    x1: 20.0,
+                    y1: 20.0,
+                },
+                false,
+            )],
+        );
         let (rois, warning) = set.fit_to(200, 50);
         assert!(warning.is_some());
         assert_eq!(rois.len(), 1);

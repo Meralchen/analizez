@@ -2,7 +2,13 @@ use analizez_core::{Blob, ImageStats, MultiComparison, PairedComparison};
 use image::{Rgba, RgbaImage};
 use std::path::Path;
 
-pub fn csv(path: &Path, blobs: &[Blob], factor: f32, unit: &str, group_name: &str) -> Result<(), String> {
+pub fn csv(
+    path: &Path,
+    blobs: &[Blob],
+    factor: f32,
+    unit: &str,
+    group_name: &str,
+) -> Result<(), String> {
     let mut out = String::new();
     out.push('\u{FEFF}');
     out.push_str(if crate::text::lang() == crate::text::Lang::En {
@@ -137,9 +143,13 @@ pub fn stats_csv(
             fmt_num(result.kruskal_p, 5)
         ));
         if en {
-            out.push_str("\r\nPairwise (Dunn, Holm adjusted)\r\nPair;z;p_raw;p_Holm;significant\r\n");
+            out.push_str(
+                "\r\nPairwise (Dunn, Holm adjusted)\r\nPair;z;p_raw;p_Holm;significant\r\n",
+            );
         } else {
-            out.push_str("\r\nPaarweise (Dunn, Holm-korrigiert)\r\nPaar;z;p_roh;p_Holm;signifikant\r\n");
+            out.push_str(
+                "\r\nPaarweise (Dunn, Holm-korrigiert)\r\nPaar;z;p_roh;p_Holm;signifikant\r\n",
+            );
         }
         for pair in &result.pairs {
             out.push_str(&format!(
@@ -225,19 +235,47 @@ pub fn xlsx_objects(
     let en = crate::text::lang() == crate::text::Lang::En;
     let headers: Vec<String> = if en {
         vec![
-            "No".into(), "X".into(), "Y".into(), format!("Diameter_{unit}"),
-            format!("Feret_min_{unit}"), format!("Feret_max_{unit}"), format!("Perimeter_{unit}"),
-            format!("Area_{unit}2"), "Roundness".into(), "Solidity".into(), "Aspect".into(),
-            "Mean_intensity".into(), "Max_intensity".into(), "Integrated".into(),
-            format!("Nearest_neighbour_{unit}"), "Group".into(), "Cluster".into(), "Estimated".into(), "Unit".into(),
+            "No".into(),
+            "X".into(),
+            "Y".into(),
+            format!("Diameter_{unit}"),
+            format!("Feret_min_{unit}"),
+            format!("Feret_max_{unit}"),
+            format!("Perimeter_{unit}"),
+            format!("Area_{unit}2"),
+            "Roundness".into(),
+            "Solidity".into(),
+            "Aspect".into(),
+            "Mean_intensity".into(),
+            "Max_intensity".into(),
+            "Integrated".into(),
+            format!("Nearest_neighbour_{unit}"),
+            "Group".into(),
+            "Cluster".into(),
+            "Estimated".into(),
+            "Unit".into(),
         ]
     } else {
         vec![
-            "Nr".into(), "X".into(), "Y".into(), format!("Durchmesser_{unit}"),
-            format!("Feret_min_{unit}"), format!("Feret_max_{unit}"), format!("Umfang_{unit}"),
-            format!("Flaeche_{unit}2"), "Rundheit".into(), "Soliditaet".into(), "Aspekt".into(),
-            "Mittelwert".into(), "Maximum".into(), "Integriert".into(),
-            format!("Abstand_zum_naechsten_{unit}"), "Gruppe".into(), "Cluster".into(), "Schaetzung".into(), "Einheit".into(),
+            "Nr".into(),
+            "X".into(),
+            "Y".into(),
+            format!("Durchmesser_{unit}"),
+            format!("Feret_min_{unit}"),
+            format!("Feret_max_{unit}"),
+            format!("Umfang_{unit}"),
+            format!("Flaeche_{unit}2"),
+            "Rundheit".into(),
+            "Soliditaet".into(),
+            "Aspekt".into(),
+            "Mittelwert".into(),
+            "Maximum".into(),
+            "Integriert".into(),
+            format!("Abstand_zum_naechsten_{unit}"),
+            "Gruppe".into(),
+            "Cluster".into(),
+            "Schaetzung".into(),
+            "Einheit".into(),
         ]
     };
     let mut rows = Vec::with_capacity(blobs.len());
@@ -260,7 +298,11 @@ pub fn xlsx_objects(
             crate::xlsx::Cell::Number(blob.mean_intensity as f64),
             crate::xlsx::Cell::Number(blob.max_intensity as f64),
             crate::xlsx::Cell::Number(blob.integrated_intensity as f64),
-            crate::xlsx::Cell::Number(if neighbour.is_finite() { neighbour as f64 } else { f64::NAN }),
+            crate::xlsx::Cell::Number(if neighbour.is_finite() {
+                neighbour as f64
+            } else {
+                f64::NAN
+            }),
             crate::xlsx::Cell::Text(group_name.to_string()),
             crate::xlsx::Cell::Number(blob.group as f64),
             crate::xlsx::Cell::Number(if blob.estimated { 1.0 } else { 0.0 }),
@@ -350,17 +392,17 @@ mod tests {
 
     #[test]
     fn stats_csv_has_kruskal_and_pairwise_rows() {
-        let path = std::env::temp_dir().join(format!(
-            "analizez-stats-{}.csv",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("analizez-stats-{}.csv", std::process::id()));
         let groups = vec![
             ("A".to_string(), vec![1.0, 2.0, 3.0]),
             ("B".to_string(), vec![4.0, 5.0, 6.0]),
             ("C".to_string(), vec![7.0, 8.0, 9.0]),
         ];
         let result = analizez_core::stats::kruskal_wallis(
-            &groups.iter().map(|(_, values)| values.clone()).collect::<Vec<_>>(),
+            &groups
+                .iter()
+                .map(|(_, values)| values.clone())
+                .collect::<Vec<_>>(),
         );
         stats_csv(&path, &groups, Some(&result), None).expect("stats csv");
         let text = std::fs::read_to_string(&path).expect("read");
@@ -372,10 +414,8 @@ mod tests {
 
     #[test]
     fn xlsx_objects_writes_a_real_workbook_with_units() {
-        let path = std::env::temp_dir().join(format!(
-            "analizez-objects-{}.xlsx",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("analizez-objects-{}.xlsx", std::process::id()));
         xlsx_objects(&path, &[blob(1, 4.0), blob(2, 6.0)], 0.5, "µm", "A").expect("xlsx");
         let bytes = std::fs::read(&path).expect("read");
         assert_eq!(&bytes[..2], b"PK");
@@ -388,12 +428,16 @@ mod tests {
 
     #[test]
     fn prism_csv_has_object_and_image_blocks() {
-        let path = std::env::temp_dir().join(format!(
-            "analizez-prism-{}.csv",
-            std::process::id()
-        ));
-        prism_csv(&path, "bild.png", "A", &[blob(1, 4.0), blob(2, 6.0)], 1.0, "px")
-            .expect("prism csv");
+        let path = std::env::temp_dir().join(format!("analizez-prism-{}.csv", std::process::id()));
+        prism_csv(
+            &path,
+            "bild.png",
+            "A",
+            &[blob(1, 4.0), blob(2, 6.0)],
+            1.0,
+            "px",
+        )
+        .expect("prism csv");
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("Object values") || text.contains("Objektwerte"));
         assert!(text.contains("\"bild.png\";\"A\";2"));

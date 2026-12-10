@@ -138,8 +138,7 @@ pub fn compare(a: &[f32], b: &[f32]) -> Comparison {
     } else {
         0.0
     };
-    let denominator = var_a * var_a / (ga.n as f64 - 1.0)
-        + var_b * var_b / (gb.n as f64 - 1.0);
+    let denominator = var_a * var_a / (ga.n as f64 - 1.0) + var_b * var_b / (gb.n as f64 - 1.0);
     let df = if denominator > 0.0 {
         (var_a + var_b) * (var_a + var_b) / denominator
     } else {
@@ -200,8 +199,7 @@ fn mann_whitney(a: &[f32], b: &[f32]) -> (f32, f32) {
     let mean_u = n1 * n2 / 2.0;
     let n_f = n1 + n2;
     // Tie-corrected variance of U (Gibbons & Chakraborti).
-    let variance = n1 * n2 / 12.0
-        * ((n_f + 1.0) - tie_sum / (n_f * (n_f - 1.0)));
+    let variance = n1 * n2 / 12.0 * ((n_f + 1.0) - tie_sum / (n_f * (n_f - 1.0)));
     let sd_u = variance.max(0.0).sqrt();
     // Continuity correction: move the integer U half a step toward the mean.
     let distance = (u - mean_u).abs();
@@ -218,7 +216,8 @@ fn normal_tail(z: f32) -> f32 {
     let x = z.abs() as f64;
     let t = 1.0 / (1.0 + 0.2316419 * x);
     let d = 0.3989423 * (-x * x / 2.0).exp();
-    let p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+    let p =
+        d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
     (p.max(0.0).min(0.5)) as f32
 }
 
@@ -312,7 +311,11 @@ pub fn kruskal_wallis(groups: &[Vec<f32>]) -> MultiComparison {
             let mean_b = rank_sums[b] / clean[b].len() as f64;
             let se = (rank_variance * (1.0 / clean[a].len() as f64 + 1.0 / clean[b].len() as f64))
                 .sqrt();
-            let z = if se > 0.0 { (mean_a - mean_b) / se } else { 0.0 };
+            let z = if se > 0.0 {
+                (mean_a - mean_b) / se
+            } else {
+                0.0
+            };
             let p_raw = (2.0 * normal_tail(z.abs() as f32) as f64).min(1.0);
             pairs.push(PairwiseComparison {
                 a,
@@ -380,11 +383,7 @@ pub fn paired(a: &[f32], b: &[f32]) -> PairedComparison {
     }
     out.mean_a = left.iter().sum::<f32>() / n as f32;
     out.mean_b = right.iter().sum::<f32>() / n as f32;
-    let diffs: Vec<f32> = left
-        .iter()
-        .zip(right.iter())
-        .map(|(x, y)| x - y)
-        .collect();
+    let diffs: Vec<f32> = left.iter().zip(right.iter()).map(|(x, y)| x - y).collect();
     out.mean_diff = diffs.iter().sum::<f32>() / n as f32;
     if n >= 2 {
         let variance = diffs
@@ -397,11 +396,7 @@ pub fn paired(a: &[f32], b: &[f32]) -> PairedComparison {
             / (n - 1) as f64;
         out.sd_diff = variance.sqrt() as f32;
         let se = out.sd_diff / (n as f32).sqrt();
-        out.t = if se > 0.0 {
-            out.mean_diff / se
-        } else {
-            0.0
-        };
+        out.t = if se > 0.0 { out.mean_diff / se } else { 0.0 };
         out.p = student_t_two_sided(out.t, n - 1);
     } else {
         out.p = 1.0;
@@ -460,8 +455,7 @@ fn wilcoxon(diffs: &[f32]) -> (f32, f32) {
     let negative = total - positive;
     let w = positive.min(negative);
     let mean = n as f64 * (n as f64 + 1.0) / 4.0;
-    let variance = (n as f64 * (n as f64 + 1.0) * (2.0 * n as f64 + 1.0)) / 24.0
-        - tie_sum / 48.0;
+    let variance = (n as f64 * (n as f64 + 1.0) * (2.0 * n as f64 + 1.0)) / 24.0 - tie_sum / 48.0;
     let p = if variance > 0.0 {
         let z = (positive - mean) / variance.sqrt();
         2.0 * normal_tail(z.abs() as f32) as f64
@@ -570,10 +564,7 @@ fn betai(a: f64, b: f64, x: f64) -> f64 {
     if x == 1.0 {
         return 1.0;
     }
-    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b)
-        + a * x.ln()
-        + b * (1.0 - x).ln())
-        .exp();
+    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
     if x < (a + 1.0) / (a + b + 2.0) {
         bt * betacf(a, b, x) / a
     } else {
@@ -708,11 +699,21 @@ pub fn boxplot_stats(values: &[f32]) -> BoxplotStats {
 
 /// Build a two-group boxplot image. The y axis is scaled to both groups.
 /// Whiskers end at the last value inside 1.5 x IQR; outliers are drawn as dots.
-pub fn boxplot_image(a: &[f32], b: &[f32], label_a: &str, label_b: &str) -> Result<RgbaImage, String> {
+pub fn boxplot_image(
+    a: &[f32],
+    b: &[f32],
+    label_a: &str,
+    label_b: &str,
+) -> Result<RgbaImage, String> {
     let width = 640u32;
     let height = 420u32;
     let mut image = RgbaImage::from_pixel(width, height, Rgba([250, 249, 245, 255]));
-    let all: Vec<f32> = a.iter().chain(b.iter()).copied().filter(|v| v.is_finite()).collect();
+    let all: Vec<f32> = a
+        .iter()
+        .chain(b.iter())
+        .copied()
+        .filter(|v| v.is_finite())
+        .collect();
     if all.is_empty() {
         return Err("Keine Werte für den Boxplot.".to_string());
     }
@@ -755,13 +756,62 @@ pub fn boxplot_image(a: &[f32], b: &[f32], label_a: &str, label_b: &str) -> Resu
                 image.put_pixel(x, y, Rgba([color[0], color[1], color[2], 60]));
             }
         }
-        draw_line(&mut image, center - box_w / 2.0, y_of(stats.q1), center + box_w / 2.0, y_of(stats.q1), color);
-        draw_line(&mut image, center - box_w / 2.0, y_of(stats.q3), center + box_w / 2.0, y_of(stats.q3), color);
-        draw_line(&mut image, center - box_w / 2.0, y_of(stats.median), center + box_w / 2.0, y_of(stats.median), Rgba([30, 30, 30, 255]));
-        draw_line(&mut image, center, y_of(stats.q3), center, y_of(stats.whisker_high), color);
-        draw_line(&mut image, center, y_of(stats.q1), center, y_of(stats.whisker_low), color);
-        draw_line(&mut image, center - 25.0, y_of(stats.whisker_low), center + 25.0, y_of(stats.whisker_low), color);
-        draw_line(&mut image, center - 25.0, y_of(stats.whisker_high), center + 25.0, y_of(stats.whisker_high), color);
+        draw_line(
+            &mut image,
+            center - box_w / 2.0,
+            y_of(stats.q1),
+            center + box_w / 2.0,
+            y_of(stats.q1),
+            color,
+        );
+        draw_line(
+            &mut image,
+            center - box_w / 2.0,
+            y_of(stats.q3),
+            center + box_w / 2.0,
+            y_of(stats.q3),
+            color,
+        );
+        draw_line(
+            &mut image,
+            center - box_w / 2.0,
+            y_of(stats.median),
+            center + box_w / 2.0,
+            y_of(stats.median),
+            Rgba([30, 30, 30, 255]),
+        );
+        draw_line(
+            &mut image,
+            center,
+            y_of(stats.q3),
+            center,
+            y_of(stats.whisker_high),
+            color,
+        );
+        draw_line(
+            &mut image,
+            center,
+            y_of(stats.q1),
+            center,
+            y_of(stats.whisker_low),
+            color,
+        );
+        draw_line(
+            &mut image,
+            center - 25.0,
+            y_of(stats.whisker_low),
+            center + 25.0,
+            y_of(stats.whisker_low),
+            color,
+        );
+        draw_line(
+            &mut image,
+            center - 25.0,
+            y_of(stats.whisker_high),
+            center + 25.0,
+            y_of(stats.whisker_high),
+            color,
+        );
         for outlier in &stats.outliers {
             let x = center.round() as i32;
             let y = y_of(*outlier).round() as i32;
@@ -778,7 +828,13 @@ pub fn boxplot_image(a: &[f32], b: &[f32], label_a: &str, label_b: &str) -> Resu
             }
         }
         let label = if index == 0 { label_a } else { label_b };
-        draw_text(&mut image, center - 30.0, height as f32 - 38.0, label, Rgba([40, 40, 40, 255]));
+        draw_text(
+            &mut image,
+            center - 30.0,
+            height as f32 - 38.0,
+            label,
+            Rgba([40, 40, 40, 255]),
+        );
     }
     Ok(image)
 }
@@ -972,7 +1028,11 @@ fn draw_text(image: &mut RgbaImage, x: f32, y: f32, text: &str, color: Rgba<u8>)
                 if bits & (1 << (4 - column)) != 0 {
                     let px = cursor + column as f32;
                     let py = y + row as f32;
-                    if px >= 0.0 && py >= 0.0 && px < image.width() as f32 && py < image.height() as f32 {
+                    if px >= 0.0
+                        && py >= 0.0
+                        && px < image.width() as f32
+                        && py < image.height() as f32
+                    {
                         image.put_pixel(px as u32, py as u32, color);
                     }
                 }
@@ -984,44 +1044,120 @@ fn draw_text(image: &mut RgbaImage, x: f32, y: f32, text: &str, color: Rgba<u8>)
 
 fn glyph(character: char) -> [u8; 7] {
     match character.to_ascii_uppercase() {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b11110, 0b10001, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b11110, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b00010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
         _ => [0; 7],
     }
 }
@@ -1054,7 +1190,10 @@ mod tests {
         assert_eq!(result.kruskal_df, 2);
         assert!(result.kruskal_p < 0.01, "p={}", result.kruskal_p);
         assert_eq!(result.pairs.len(), 3);
-        assert!(result.pairs.iter().all(|pair| pair.p_adjusted >= pair.p_raw));
+        assert!(result
+            .pairs
+            .iter()
+            .all(|pair| pair.p_adjusted >= pair.p_raw));
         assert!(result.pairs.iter().all(|pair| pair.p_adjusted <= 1.0));
         assert!(result.pairs.iter().any(|pair| pair.significant));
     }
@@ -1114,7 +1253,11 @@ mod tests {
     #[test]
     fn mann_whitney_handles_ties_and_identical_groups() {
         let tied = compare(&[1.0, 2.0, 2.0, 3.0], &[2.0, 3.0, 3.0, 4.0]);
-        assert!(tied.mann_whitney_p > 0.05 && tied.mann_whitney_p < 0.3, "p={}", tied.mann_whitney_p);
+        assert!(
+            tied.mann_whitney_p > 0.05 && tied.mann_whitney_p < 0.3,
+            "p={}",
+            tied.mann_whitney_p
+        );
         let identical = compare(&[2.0; 5], &[2.0; 5]);
         assert!((identical.mann_whitney_p - 1.0).abs() < 1e-6);
         assert!(identical.mann_whitney_p.is_finite());
@@ -1125,7 +1268,11 @@ mod tests {
         let stats = group(&[1.0, 2.0, 3.0, 4.0, 5.0]);
         assert!(stats.ci_low < stats.mean && stats.mean < stats.ci_high);
         assert!((stats.ci_low - 1.036).abs() < 0.01, "low={}", stats.ci_low);
-        assert!((stats.ci_high - 4.964).abs() < 0.01, "high={}", stats.ci_high);
+        assert!(
+            (stats.ci_high - 4.964).abs() < 0.01,
+            "high={}",
+            stats.ci_high
+        );
         let one = group(&[7.0]);
         assert_eq!(one.ci_low, 7.0);
         assert_eq!(one.ci_high, 7.0);

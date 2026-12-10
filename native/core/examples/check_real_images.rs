@@ -62,7 +62,11 @@ fn main() {
                 continue;
             }
         };
-        let mut values: Vec<f32> = result.blobs.iter().map(|blob| blob.d_eq * um_per_px).collect();
+        let mut values: Vec<f32> = result
+            .blobs
+            .iter()
+            .map(|blob| blob.d_eq * um_per_px)
+            .collect();
         values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let mean = if values.is_empty() {
             0.0
@@ -94,8 +98,7 @@ fn main() {
             ..params.clone()
         };
         if let Ok(fiji_like) = analyze(&image, &fiji_params) {
-            let mut fiji_values: Vec<f32> =
-                fiji_like.blobs.iter().map(|blob| blob.d_eq).collect();
+            let mut fiji_values: Vec<f32> = fiji_like.blobs.iter().map(|blob| blob.d_eq).collect();
             fiji_values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             let fiji_mean_area = fiji_like.blobs.iter().map(|blob| blob.area).sum::<f32>()
                 / fiji_like.blobs.len().max(1) as f32;
@@ -111,12 +114,7 @@ fn main() {
                 fiji_coverage
             );
         }
-        let stats = image_stats(
-            &result.blobs,
-            result.width,
-            result.height,
-            Some(um_per_px),
-        );
+        let stats = image_stats(&result.blobs, result.width, result.height, Some(um_per_px));
         let mask_coverage = result.mask.iter().filter(|value| **value != 0).count() as f32
             / (result.width * result.height) as f32
             * 100.0;

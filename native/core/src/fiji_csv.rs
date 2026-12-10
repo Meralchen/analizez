@@ -41,9 +41,9 @@ pub fn parse(text: &str) -> Result<FijiTable, String> {
         let lower = name.to_ascii_lowercase();
         lower.contains("durchmesser") || lower.contains("diameter") || lower == "d_eq"
     });
-    let area_index = header
-        .iter()
-        .position(|name| name.to_ascii_lowercase().contains("area") || name.to_ascii_lowercase().contains("fläche"));
+    let area_index = header.iter().position(|name| {
+        name.to_ascii_lowercase().contains("area") || name.to_ascii_lowercase().contains("fläche")
+    });
     if diameter_index.is_none() && area_index.is_none() {
         return Err("Keine Spalte für Durchmesser oder Fläche gefunden.".to_string());
     }
@@ -76,7 +76,10 @@ pub fn parse(text: &str) -> Result<FijiTable, String> {
 
 fn number(value: &str) -> Option<f32> {
     let cleaned = value.trim().trim_matches('"').replace(',', ".");
-    cleaned.parse::<f32>().ok().filter(|value| value.is_finite())
+    cleaned
+        .parse::<f32>()
+        .ok()
+        .filter(|value| value.is_finite())
 }
 
 #[cfg(test)]

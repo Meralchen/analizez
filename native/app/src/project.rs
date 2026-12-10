@@ -34,7 +34,9 @@ impl ImageRef {
     pub fn still_matches(&self) -> bool {
         let path = PathBuf::from(&self.path);
         match std::fs::read(&path) {
-            Ok(bytes) => checksum_bytes(&bytes) == self.checksum && bytes.len() as u64 == self.bytes,
+            Ok(bytes) => {
+                checksum_bytes(&bytes) == self.checksum && bytes.len() as u64 == self.bytes
+            }
             Err(_) => false,
         }
     }
@@ -143,14 +145,15 @@ impl Project {
         out.saved_at = utc_now();
         let text = serde_json::to_string_pretty(&out)
             .map_err(|error| format!("Projekt-JSON fehlgeschlagen: {error}"))?;
-        std::fs::write(path, text).map_err(|error| format!("Projekt speichern fehlgeschlagen: {error}"))
+        std::fs::write(path, text)
+            .map_err(|error| format!("Projekt speichern fehlgeschlagen: {error}"))
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("Projekt lesen fehlgeschlagen: {error}"))?;
-        let project: Self = serde_json::from_str(&text)
-            .map_err(|error| format!("Projekt ungültig: {error}"))?;
+        let project: Self =
+            serde_json::from_str(&text).map_err(|error| format!("Projekt ungültig: {error}"))?;
         if project.format != FORMAT {
             return Err("Das ist keine analizez-Projektdatei.".to_string());
         }
@@ -166,7 +169,10 @@ impl Project {
     /// Human-readable summary of settings for the report.
     pub fn summary(&self) -> Vec<(String, String)> {
         let mut rows = vec![
-            ("Format".to_string(), format!("{} v{}", self.format, self.version)),
+            (
+                "Format".to_string(),
+                format!("{} v{}", self.format, self.version),
+            ),
             ("Gespeichert".to_string(), self.saved_at.clone()),
             ("Version".to_string(), self.app_version.clone()),
         ];
@@ -191,7 +197,10 @@ impl Project {
             "Filter".to_string(),
             format!(
                 "Ø {:.2}–{:.2} px · Rundheit {:.2} · Solidität {:.2}",
-                self.params.min_d, self.params.max_d, self.params.min_round, self.params.min_solidity
+                self.params.min_d,
+                self.params.max_d,
+                self.params.min_round,
+                self.params.min_solidity
             ),
         ));
         rows.push((
@@ -200,7 +209,11 @@ impl Project {
                 "{:?}/{:?} · Costes {} · n={}",
                 self.coloc_a,
                 self.coloc_b,
-                if self.coloc_options.auto_thresholds { "auto" } else { "manuell" },
+                if self.coloc_options.auto_thresholds {
+                    "auto"
+                } else {
+                    "manuell"
+                },
                 self.coloc_options.permutations
             ),
         ));
@@ -248,7 +261,10 @@ mod tests {
     use super::*;
 
     fn path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("analizez-project-{}-{name}.json", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "analizez-project-{}-{name}.json",
+            std::process::id()
+        ))
     }
 
     #[test]
@@ -268,7 +284,12 @@ mod tests {
         project.scale_um_per_px = Some(0.42);
         project.rois.push(Roi {
             name: "Zellkern".to_string(),
-            shape: analizez_core::Shape::Rect { x0: 1.0, y0: 2.0, x1: 8.0, y1: 9.0 },
+            shape: analizez_core::Shape::Rect {
+                x0: 1.0,
+                y0: 2.0,
+                x1: 8.0,
+                y1: 9.0,
+            },
             exclude: false,
         });
         let file = path("roundtrip");
@@ -276,7 +297,10 @@ mod tests {
         let loaded = Project::load(&file).expect("load");
         assert_eq!(loaded.group, "B");
         assert_eq!(loaded.params.min_d, 7.5);
-        assert_eq!(loaded.params.threshold_method, analizez_core::threshold::Method::Triangle);
+        assert_eq!(
+            loaded.params.threshold_method,
+            analizez_core::threshold::Method::Triangle
+        );
         assert_eq!(loaded.coloc_options.permutations, 250);
         assert_eq!(loaded.rois.len(), 1);
         assert_eq!(loaded.rois[0].name, "Zellkern");

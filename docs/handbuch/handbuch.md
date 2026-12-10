@@ -1,8 +1,8 @@
-# analizez – Handbuch für die Auswertung (Alpha v0.p)
+# analizez – Handbuch für die Auswertung (Alpha v0.q)
 
 Die fertige PDF liegt unter [`analizez-handbuch.pdf`](analizez-handbuch.pdf).
-Sie ist auf zehn Seiten ausgelegt und wird mit `build_handbuch.py` erzeugt.
-Die Screenshots zeigen die Oberfläche von Alpha v0.p. Kein Bild in diesem
+Sie wird mit `build_handbuch.py` erzeugt.
+Die Screenshots zeigen die Oberfläche von Alpha v0.q. Kein Bild in diesem
 Handbuch ist erfunden; fehlende Bilder werden durch Text ersetzt.
 
 ## Inhalt
@@ -12,6 +12,7 @@ Handbuch ist erfunden; fehlende Bilder werden durch Text ersetzt.
 3. Bild laden, Maßstab setzen und die wichtigsten Fehlermeldungen
 4. Erkennen: Schwellenverfahren, Hintergrund und Shading
 5. Objekttabelle: Größe, Form, Intensität, Nachbarschaft, Filter, Excel
+   und die Prüfliste für unsichere Objekte
 6. Kanäle, Kolokalisation, Streudiagramm und Costes-Test
 7. Linienprofil, ROI-Verwaltung und Z-Stapel
 8. Zeitreihen und Statistik mit Effektgröße und Konfidenzintervall
@@ -159,6 +160,19 @@ Zeilen. Unten steht die Summe: Anzahl, Fläche und mittlerer Durchmesser. Ein Kl
 auf eine Zeile springt zum Objekt im Bild. Die Ansicht zeigt höchstens 2000
 Zeilen; bei sehr vielen Objekten grenzt man mit dem Filter ein. Der Export ist
 immer vollständig.
+
+### Prüfliste für unsichere Objekte
+
+Nicht jedes erkannte Objekt ist sicher. Geteilte Objekte, Objekte am Bildrand,
+Kandidaten nahe einer Größen- oder Formgrenze und schwache Kontraste kommen in
+die Prüfliste. „Überprüfen“ zeigt einen vergrößerten Ausschnitt mit gelbem Ring
+und dem Grund. „Objekt“ bestätigt den Fund, „Kein Objekt“ sortiert ihn aus,
+„Später“ lässt ihn offen.
+
+Offene Kandidaten zählen nicht. Die endgültige Zahl ist **sicher plus
+bestätigt**. Der PDF-Bericht nennt sicher, bestätigt, aussortiert und offen
+getrennt. Die Prüfung ändert keine Messwerte; sie entscheidet nur, welche
+Kandidaten in die endgültige Zahl eingehen.
 
 **Export:** „Messwerte als CSV“ für Excel mit Semikolon, „Messwerte als Excel“
 für eine echte .xlsx-Datei mit Zahlen, Einheiten und Spaltenbreiten. Beide

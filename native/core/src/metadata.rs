@@ -127,14 +127,11 @@ pub fn parse_ome_scale(xml: &str) -> Result<Option<ScaleCandidate>, String> {
     if !(value > 0.0) || !value.is_finite() {
         return Err("OME-Maßstab ist ungültig.".to_string());
     }
-    let unit = attribute(xml, "PhysicalSizeXUnit")
-        .or_else(|| attribute(xml, "PhysicalSizeYUnit"));
+    let unit = attribute(xml, "PhysicalSizeXUnit").or_else(|| attribute(xml, "PhysicalSizeYUnit"));
     let unit = match unit {
         Some(unit) => unit,
         None => {
-            return Err(
-                "OME-Maßstab ohne Einheit. Bitte µm pro Pixel von Hand setzen.".to_string(),
-            )
+            return Err("OME-Maßstab ohne Einheit. Bitte µm pro Pixel von Hand setzen.".to_string())
         }
     };
     let factor = unit_factor(&unit)?;
@@ -168,7 +165,9 @@ pub fn parse_ome_slice(xml: &str) -> Result<Option<f32>, String> {
         .ok_or_else(|| "OME-Schichtdicke ohne Einheit.".to_string())?;
     let um = value * unit_factor(&unit)?;
     if !(0.01..=1000.0).contains(&um) {
-        return Err(format!("OME-Schichtdicke {value} {unit} liegt außerhalb des erwarteten Bereichs."));
+        return Err(format!(
+            "OME-Schichtdicke {value} {unit} liegt außerhalb des erwarteten Bereichs."
+        ));
     }
     Ok(Some(um))
 }
@@ -320,10 +319,8 @@ fn read_png(path: &Path, out: &mut Metadata, texts: &mut Vec<String>) {
         if matches!(dims.unit, png::Unit::Meter) && dims.xppu > 0 {
             let ppm = dims.xppu;
             let um_per_px = 1_000_000.0 / ppm as f32;
-            out.rows.push((
-                "PNG-Auflösung".into(),
-                format!("{} px pro Meter", ppm),
-            ));
+            out.rows
+                .push(("PNG-Auflösung".into(), format!("{} px pro Meter", ppm)));
             if (0.01..=200.0).contains(&um_per_px) {
                 add_candidate(
                     out,
@@ -445,9 +442,7 @@ fn find_magnification(text: &str) -> Option<f32> {
         .collect();
 
     for (index, token) in tokens.iter().enumerate() {
-        let stripped = token
-            .strip_suffix('x')
-            .or_else(|| token.strip_suffix('×'));
+        let stripped = token.strip_suffix('x').or_else(|| token.strip_suffix('×'));
         let number = match stripped {
             Some(value) => value.parse::<u32>().ok(),
             None => token.parse::<u32>().ok(),
@@ -541,10 +536,7 @@ mod tests {
 
     #[test]
     fn does_not_panic_on_a_broken_png() {
-        let path = std::env::temp_dir().join(format!(
-            "analizez-broken-{}.png",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("analizez-broken-{}.png", std::process::id()));
         let _ = std::fs::write(&path, b"\x89PNG\r\n\x1a\nbroken");
         let metadata = read_metadata(&path);
         let _ = std::fs::remove_file(&path);

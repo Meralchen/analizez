@@ -13,13 +13,12 @@ use crate::series::{self, SeriesResult};
 use crate::update::UpdateChecker;
 use analizez_core::{
     channels::{self, ChannelMode, ChannelSetting, Lut, MathChannel, MathOp},
-    image_stats, protein_stats, Blob, Channel, CloudStats, ColocOptions, ColocResult,
-    ColocStats, Comparison, ImageStats, MethodComparison, MultiComparison, ObjectPearson,
-    PairedComparison, Params, Polarity, ProfilePoint, ProteinStats, Qc, RipleyPoint, Roi, RoiSet,
-    Uniformity,
+    image_stats, protein_stats, Blob, Channel, CloudStats, ColocOptions, ColocResult, ColocStats,
+    Comparison, ImageStats, MethodComparison, MultiComparison, ObjectPearson, PairedComparison,
+    Params, Polarity, ProfilePoint, ProteinStats, Qc, RipleyPoint, Roi, RoiSet, Uniformity,
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, FontId, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
+    self, Align, Align2, Color32, Layout, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
 };
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
@@ -29,6 +28,7 @@ pub(crate) const ALPHA: &str = include_str!("../../../VERSION");
 pub(crate) fn alpha() -> &'static str {
     ALPHA.trim()
 }
+
 const THEME_KEY: &str = "analizez-theme";
 const SESSION_KEY: &str = "analizez-session";
 const LANGUAGE_KEY: &str = "analizez-language";
@@ -175,6 +175,11 @@ pub struct App {
     stack_xz: Option<egui::TextureHandle>,
     stack_yz: Option<egui::TextureHandle>,
     stack_cursor: [u32; 2],
+    review_open: bool,
+    review_index: usize,
+    left_scroll_reset: bool,
+    /// Indexed by blob id. None = still open, Some(true) = object, Some(false) = reject.
+    review_decisions: Vec<Option<bool>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,7 +378,12 @@ impl App {
             stack_xz: None,
             stack_yz: None,
             stack_cursor: [0, 0],
+            review_open: false,
+            review_index: 0,
+            review_decisions: Vec::new(),
+            left_scroll_reset: false,
         };
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         app.apply_theme(&cc.egui_ctx);
         if let Some(path) = saved_path {
             let path = PathBuf::from(path);
@@ -392,7 +402,11 @@ impl App {
                         .collect();
                 }
                 app.run_analysis(&cc.egui_ctx);
-                app.status = if app.image.as_ref().is_some_and(|image| !image.rois.is_empty()) {
+                app.status = if app
+                    .image
+                    .as_ref()
+                    .is_some_and(|image| !image.rois.is_empty())
+                {
                     "Sitzung wiederhergestellt: Bild und ROIs geladen.".to_string()
                 } else {
                     "Sitzung wiederhergestellt: Bild und Einstellungen geladen.".to_string()
@@ -456,7 +470,8 @@ impl App {
         self.applied_dark = self.dark;
     }
 
-    fn top_bar(&mut self, ctx: &egui::Context) {
+    #[allow(dead_code)]
+    fn top_bar_legacy(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("topbar")
             .exact_height(64.0)
             .show(ctx, |ui| {
@@ -475,23 +490,21 @@ impl App {
                         );
                     });
                     ui.add_space(20.0);
-                    ui.selectable_value(
-                        &mut self.tab,
-                        Tab::Analyse,
-                        crate::text::t("Analyse"),
-                    );
+                    ui.selectable_value(&mut self.tab, Tab::Analyse, crate::text::t("Analyse"));
                     ui.selectable_value(&mut self.tab, Tab::Ki, crate::text::t("KI"));
-                    ui.selectable_value(
-                        &mut self.tab,
-                        Tab::Qc,
-                        crate::text::t("Stapel-QC"),
-                    );
+                    ui.selectable_value(&mut self.tab, Tab::Qc, crate::text::t("Stapel-QC"));
                     ui.menu_button(tf!("Werkzeuge", "Tools"), |ui| {
-                        if ui.button(tf!("Schwellen vergleichen …", "Compare thresholds …")).clicked() {
+                        if ui
+                            .button(tf!("Schwellen vergleichen …", "Compare thresholds …"))
+                            .clicked()
+                        {
                             self.threshold_window = true;
                             ui.close_menu();
                         }
-                        if ui.button(tf!("Kolokalisation …", "Colocalization …")).clicked() {
+                        if ui
+                            .button(tf!("Kolokalisation …", "Colocalization …"))
+                            .clicked()
+                        {
                             self.coloc_window = true;
                             ui.close_menu();
                         }
@@ -504,20 +517,38 @@ impl App {
                             self.profile_window = true;
                             ui.close_menu();
                         }
-                        if ui.button(tf!("Zeitreihe und Tracking …", "Time series and tracking …")).clicked() {
+                        if ui
+                            .button(tf!(
+                                "Zeitreihe und Tracking …",
+                                "Time series and tracking …"
+                            ))
+                            .clicked()
+                        {
                             self.series_window = true;
                             ui.close_menu();
                         }
-                        if ui.button(tf!("Orthogonalansicht …", "Orthogonal view …")).clicked() {
+                        if ui
+                            .button(tf!("Orthogonalansicht …", "Orthogonal view …"))
+                            .clicked()
+                        {
                             self.stack_open = true;
                             ui.close_menu();
                         }
-                        if ui.button(tf!("Flat-Field vorher/nachher …", "Flat-field before/after …")).clicked() {
+                        if ui
+                            .button(tf!(
+                                "Flat-Field vorher/nachher …",
+                                "Flat-field before/after …"
+                            ))
+                            .clicked()
+                        {
                             self.open_flat_preview(ctx);
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button(tf!("Hilfe und Suche …", "Help and search …")).clicked() {
+                        if ui
+                            .button(tf!("Hilfe und Suche …", "Help and search …"))
+                            .clicked()
+                        {
                             self.help_open = true;
                             ui.close_menu();
                         }
@@ -567,6 +598,326 @@ impl App {
             });
     }
 
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        let review_count = self
+            .image
+            .as_ref()
+            .and_then(|image| image.result.as_ref())
+            .map(|result| {
+                analizez_core::review(result, &self.params, self.threshold_uniformity.as_ref())
+                    .uncertain
+                    .len()
+            })
+            .unwrap_or(0);
+
+        egui::TopBottomPanel::top("menubar")
+            .exact_height(32.0)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    draw_logo_size(ui, self.dark, 20.0);
+                    ui.label(RichText::new("analizez").size(15.0).strong());
+                    ui.separator();
+                    ui.menu_button(tf!("Datei", "File"), |ui| {
+                        if ui
+                            .button(tf!("Bild öffnen …  Strg+O", "Open image …  Ctrl+O"))
+                            .clicked()
+                        {
+                            self.pick_image(ctx);
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!("Beispielbild laden", "Load demo image"))
+                            .clicked()
+                        {
+                            self.load_demo(ctx);
+                            ui.close_menu();
+                        }
+                        if ui.button(tf!("Beispiel laden", "Load example")).clicked() {
+                            let next = (self.example_index + 1) % 3;
+                            self.load_example(ctx, next);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .button(tf!("Projekt speichern …", "Save project …"))
+                            .clicked()
+                        {
+                            self.save_project();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!("Projekt laden …", "Load project …"))
+                            .clicked()
+                        {
+                            self.load_project(ctx);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button(tf!("Beenden", "Quit")).clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                    ui.menu_button(tf!("Bearbeiten", "Edit"), |ui| {
+                        let can_undo = self
+                            .image
+                            .as_ref()
+                            .is_some_and(|image| image.roi_history.can_undo())
+                            || self.undo_params.is_some();
+                        if ui
+                            .add_enabled(
+                                can_undo,
+                                egui::Button::new(tf!("Rückgängig  Strg+Z", "Undo  Ctrl+Z")),
+                            )
+                            .clicked()
+                        {
+                            let roi_undone = self.image.as_mut().is_some_and(|image| {
+                                image.roi_history.can_undo() && image.undo_roi()
+                            });
+                            if roi_undone {
+                                self.status = crate::text::t("ROI zurückgenommen.").to_string();
+                            } else if let Some(params) = self.undo_params.take() {
+                                self.params = params;
+                                self.set_size_fields();
+                                self.run_analysis(ctx);
+                            }
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!("Einstellungen zurücksetzen", "Reset settings"))
+                            .clicked()
+                        {
+                            self.confirm_reset = true;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(tf!("Bild", "Image"), |ui| {
+                        if ui.button(tf!("Bild wählen …", "Choose image …")).clicked() {
+                            self.pick_image(ctx);
+                            ui.close_menu();
+                        }
+                        if let Some(image) = &self.image {
+                            if image.roi_tool.is_some() {
+                                if ui
+                                    .button(tf!("ROI-Werkzeug beenden", "End ROI tool"))
+                                    .clicked()
+                                {
+                                    if let Some(image) = &mut self.image {
+                                        image.roi_tool = None;
+                                        image.roi_freehand_clear();
+                                    }
+                                    ui.close_menu();
+                                }
+                            }
+                        }
+                        ui.separator();
+                        if self.pages > 1 {
+                            if ui.button(tf!("Max-Projektion", "Max projection")).clicked() {
+                                self.project_stack(ctx, analizez_core::Projection::Maximum);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(tf!("Summen-Projektion", "Sum projection"))
+                                .clicked()
+                            {
+                                self.project_stack(ctx, analizez_core::Projection::Sum);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(tf!("Mittelwert-Projektion", "Mean projection"))
+                                .clicked()
+                            {
+                                self.project_stack(ctx, analizez_core::Projection::Mean);
+                                ui.close_menu();
+                            }
+                            if ui
+                                .button(tf!("Orthogonalansicht …", "Orthogonal view …"))
+                                .clicked()
+                            {
+                                self.open_stack(ctx);
+                                ui.close_menu();
+                            }
+                        }
+                        if ui
+                            .button(tf!(
+                                "Flat-Field vorher/nachher …",
+                                "Flat-field before/after …"
+                            ))
+                            .clicked()
+                        {
+                            self.open_flat_preview(ctx);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(tf!("Messen", "Measure"), |ui| {
+                        if ui
+                            .add_enabled(
+                                self.image.is_some(),
+                                egui::Button::new(tf!("Jetzt messen", "Measure now")),
+                            )
+                            .clicked()
+                        {
+                            self.run_analysis(ctx);
+                            ui.close_menu();
+                        }
+                        if ui.button(tf!("Überprüfen …", "Review …")).clicked() {
+                            self.review_open = true;
+                            self.review_index = 0;
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!("Schwellen vergleichen …", "Compare thresholds …"))
+                            .clicked()
+                        {
+                            self.threshold_window = true;
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!("Kolokalisation …", "Colocalization …"))
+                            .clicked()
+                        {
+                            self.coloc_window = true;
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!(
+                                "Zeitreihe und Tracking …",
+                                "Time series and tracking …"
+                            ))
+                            .clicked()
+                        {
+                            self.series_window = true;
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(tf!("Ansicht", "View"), |ui| {
+                        if ui
+                            .button(if self.dark {
+                                tf!("Helles Design", "Light theme")
+                            } else {
+                                tf!("Dunkles Design", "Dark theme")
+                            })
+                            .clicked()
+                        {
+                            self.dark = !self.dark;
+                            self.apply_theme(ctx);
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        ui.checkbox(
+                            &mut self.show_mask,
+                            tf!("Schwellenfläche", "Threshold area"),
+                        );
+                        ui.checkbox(&mut self.show_cloud, tf!("Wolkenkarte", "Cloud map"));
+                        ui.checkbox(&mut self.show_ids, tf!("Objektnummern", "Object numbers"));
+                        ui.separator();
+                        if ui.button(tf!("Vergrößern", "Zoom in")).clicked() {
+                            self.zoom = (self.zoom + 25.0).min(400.0);
+                            ui.close_menu();
+                        }
+                        if ui.button(tf!("Verkleinern", "Zoom out")).clicked() {
+                            self.zoom = (self.zoom - 25.0).max(100.0);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button(tf!("Hilfe", "Help"), |ui| {
+                        if ui
+                            .button(tf!("Hilfe und Suche …  F1", "Help and search …  F1"))
+                            .clicked()
+                        {
+                            self.help_open = true;
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!("Tastenkürzel", "Keyboard shortcuts"))
+                            .clicked()
+                        {
+                            self.help_open = true;
+                            self.help_query = "Tastenkürzel".to_string();
+                            ui.close_menu();
+                        }
+                        if ui
+                            .button(tf!("Nach Update suchen", "Check for update"))
+                            .clicked()
+                        {
+                            self.update.start(alpha(), ctx);
+                            ui.close_menu();
+                        }
+                    });
+                });
+            });
+
+        egui::TopBottomPanel::top("tabbar")
+            .exact_height(34.0)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    tab_button(ui, &mut self.tab, Tab::Analyse, tf!("Analyse", "Analysis"));
+                    tab_button(ui, &mut self.tab, Tab::Ki, "KI");
+                    tab_button(ui, &mut self.tab, Tab::Qc, tf!("Stapel-QC", "Batch QC"));
+                    if let Some(image) = &self.image {
+                        ui.separator();
+                        ui.label(RichText::new(format!("◉ {}", image.name)).small().strong());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("Alpha v{}", alpha()))
+                                .small()
+                                .color(Color32::from_rgb(16, 185, 129)),
+                        );
+                        if ui
+                            .small_button(if self.lang == analizez_core::Lang::De {
+                                "EN"
+                            } else {
+                                "DE"
+                            })
+                            .clicked()
+                        {
+                            self.set_language(if self.lang == analizez_core::Lang::De {
+                                analizez_core::Lang::En
+                            } else {
+                                analizez_core::Lang::De
+                            });
+                        }
+                        if ui
+                            .small_button(if self.dark {
+                                tf!("Hell", "Light")
+                            } else {
+                                tf!("Dunkel", "Dark")
+                            })
+                            .clicked()
+                        {
+                            self.dark = !self.dark;
+                            self.apply_theme(ctx);
+                        }
+                        ui.separator();
+                        let label = if review_count > 0 {
+                            tf!("Überprüfen ({})", "Review ({})", review_count)
+                        } else {
+                            tf!("Überprüfen", "Review")
+                        };
+                        if ui
+                            .add_enabled(
+                                self.image.is_some(),
+                                egui::Button::new(RichText::new(label).strong()),
+                            )
+                            .clicked()
+                        {
+                            self.review_open = true;
+                            self.review_index = 0;
+                        }
+                        if ui
+                            .add_enabled(
+                                self.image.is_some(),
+                                egui::Button::new(tf!("Messen", "Measure")),
+                            )
+                            .clicked()
+                        {
+                            self.run_analysis(ctx);
+                        }
+                    });
+                });
+            });
+    }
+
     fn left_panel(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("controls")
             .resizable(true)
@@ -574,9 +925,12 @@ impl App {
             .min_width(300.0)
             .max_width(440.0)
             .show(ctx, |ui| {
-                ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                let mut area = ScrollArea::vertical().auto_shrink([false, false]);
+                if !self.left_scroll_reset {
+                    area = area.vertical_scroll_offset(0.0);
+                    self.left_scroll_reset = true;
+                }
+                area.show(ui, |ui| {
                         section_title(ui, crate::text::t("BILD"));
                         if ui.button(crate::text::t("Bild wählen …")).clicked() {
                             self.pick_image(ctx);
@@ -1317,6 +1671,578 @@ impl App {
             });
     }
 
+    fn review_window(&mut self, ctx: &egui::Context) {
+        if !self.review_open {
+            return;
+        }
+        let Some(image) = self.image.as_ref() else {
+            self.review_open = false;
+            return;
+        };
+        let Some(result) = image.result.as_ref() else {
+            self.review_open = false;
+            return;
+        };
+        let report =
+            analizez_core::review(result, &self.params, self.threshold_uniformity.as_ref());
+        let blobs = result.blobs.clone();
+        let texture = image.texture.clone();
+        let lang = self.lang;
+        let mut decisions = self.review_decisions.clone();
+        let mut summary = analizez_core::review_summary(&report, &decisions);
+        let candidates = report.uncertain.clone();
+        if candidates.is_empty() {
+            self.review_index = 0;
+        } else {
+            while self.review_index < candidates.len()
+                && decisions
+                    .get(candidates[self.review_index].blob_id)
+                    .copied()
+                    .flatten()
+                    .is_some()
+            {
+                self.review_index += 1;
+            }
+        }
+        let mut open = self.review_open;
+        let mut close = false;
+        let mut decision: Option<(usize, bool)> = None;
+        let mut next = false;
+        egui::Window::new(tf!("Prüfliste", "Review list"))
+            .open(&mut open)
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .default_width(560.0)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tf!("Sicher gezählt", "Counted as sure"))
+                            .small()
+                            .weak(),
+                    );
+                    ui.label(RichText::new(summary.final_count().to_string()).size(22.0).strong());
+                    ui.separator();
+                    ui.label(
+                        RichText::new(tf!(
+                            "Sicher {} · Bestätigt {} · Aussortiert {} · Offen {}",
+                            "Sure {} · Confirmed {} · Rejected {} · Open {}",
+                            summary.sure,
+                            summary.confirmed,
+                            summary.rejected,
+                            summary.open
+                        ))
+                        .small(),
+                    );
+                });
+                if !report.image_warnings.is_empty() {
+                    for warning in &report.image_warnings {
+                        ui.label(
+                            RichText::new(format!("! {warning}"))
+                                .small()
+                                .color(Color32::from_rgb(196, 140, 30)),
+                        );
+                    }
+                }
+                ui.separator();
+                if candidates.is_empty() {
+                    ui.label(
+                        RichText::new(tf!(
+                            "Alle Objekte sind sicher. Es gibt nichts zu prüfen.",
+                            "All objects are sure. There is nothing to review."
+                        ))
+                        .strong(),
+                    );
+                    if ui.button(tf!("Schließen", "Close")).clicked() {
+                        close = true;
+                    }
+                    return;
+                }
+                if self.review_index >= candidates.len() {
+                    ui.label(
+                        RichText::new(tf!(
+                            "Prüfung abgeschlossen. Die endgültige Zahl steht oben.",
+                            "Review complete. The final number is shown above."
+                        ))
+                        .strong(),
+                    );
+                    ui.label(tf!(
+                        "Offene Kandidaten zählen nicht. Nur sichere und bestätigte Objekte gehen in die endgültige Zahl ein.",
+                        "Open candidates are not counted. Only sure and confirmed objects enter the final number."
+                    ));
+                    if ui.button(tf!("Fertig", "Done")).clicked() {
+                        close = true;
+                    }
+                    return;
+                }
+                let candidate = &candidates[self.review_index];
+                let blob = blobs.iter().find(|blob| blob.id == candidate.blob_id);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tf!(
+                            "Kandidat {} von {}",
+                            "Candidate {} of {}",
+                            self.review_index + 1,
+                            candidates.len()
+                        ))
+                        .strong(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("Nr. {}", candidate.blob_id))
+                                .monospace()
+                                .strong(),
+                        );
+                    });
+                });
+                if let Some(blob) = blob {
+                    let texture_size = texture.size_vec2();
+                    let preview_scale = self
+                        .image
+                        .as_ref()
+                        .map(|image| image.preview_scale.max(1e-6))
+                        .unwrap_or(1.0);
+                    let cx = blob.cx * preview_scale;
+                    let cy = blob.cy * preview_scale;
+                    let radius = (blob.d_eq * preview_scale * 1.7).max(20.0);
+                    let min_x = (cx - radius).max(0.0);
+                    let min_y = (cy - radius).max(0.0);
+                    let max_x = (cx + radius).min(texture_size.x.max(1.0));
+                    let max_y = (cy + radius).min(texture_size.y.max(1.0));
+                    let uv = egui::Rect::from_min_max(
+                        egui::pos2(min_x / texture_size.x.max(1.0), min_y / texture_size.y.max(1.0)),
+                        egui::pos2(max_x / texture_size.x.max(1.0), max_y / texture_size.y.max(1.0)),
+                    );
+                    let response = ui.add(
+                        egui::Image::new(&texture)
+                            .uv(uv)
+                            .fit_to_exact_size(egui::vec2(320.0, 260.0))
+                            .maintain_aspect_ratio(true),
+                    );
+                    let center = response.rect.center();
+                    let ring = (blob.d_eq * preview_scale / (radius * 2.0)).clamp(0.05, 0.5)
+                        * response.rect.width().min(response.rect.height());
+                    ui.painter().circle_stroke(
+                        center,
+                        ring,
+                        Stroke::new(1.5, Color32::from_rgb(240, 170, 30)),
+                    );
+                    ui.label(
+                        RichText::new(tf!(
+                            "Ø {} {} · Fläche {} {}² · Rundheit {} · Solidität {}",
+                            "Ø {} {} · area {} {}² · roundness {} · solidity {}",
+                            fmt_de(blob.d_eq * self.image.as_ref().map(|i| i.factor()).unwrap_or(1.0), 2),
+                            self.image.as_ref().map(|i| i.unit()).unwrap_or("px"),
+                            fmt_de(blob.area * self.image.as_ref().map(|i| i.factor()).unwrap_or(1.0).powi(2), 1),
+                            self.image.as_ref().map(|i| i.unit()).unwrap_or("px"),
+                            fmt_de(blob.roundness, 2),
+                            fmt_de(blob.solidity, 2)
+                        ))
+                        .small(),
+                    );
+                }
+                for reason in &candidate.reasons {
+                    ui.label(RichText::new(format!("• {}", if lang == analizez_core::Lang::De { reason.de() } else { reason.en() })).small());
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(egui::Button::new(
+                            RichText::new(tf!("Objekt", "Object"))
+                                .strong()
+                                .color(Color32::WHITE),
+                        ).fill(Color32::from_rgb(16, 150, 120)))
+                        .clicked()
+                    {
+                        decision = Some((candidate.blob_id, true));
+                    }
+                    if ui
+                        .add(egui::Button::new(
+                            RichText::new(tf!("Kein Objekt", "Not an object"))
+                                .strong(),
+                        ))
+                        .clicked()
+                    {
+                        decision = Some((candidate.blob_id, false));
+                    }
+                    if ui.button(tf!("Später", "Later")).clicked() {
+                        next = true;
+                    }
+                    if ui.button(tf!("Schließen", "Close")).clicked() {
+                        close = true;
+                    }
+                });
+                ui.label(
+                    RichText::new(tf!(
+                        "Nur sichere und bestätigte Objekte zählen. Ein offener Kandidat wird nicht mitgezählt.",
+                        "Only sure and confirmed objects count. An open candidate is not counted."
+                    ))
+                    .small()
+                    .weak(),
+                );
+            });
+        if let Some((id, accepted)) = decision {
+            if decisions.len() <= id {
+                decisions.resize(id + 1, None);
+            }
+            decisions[id] = Some(accepted);
+            self.review_decisions = decisions;
+            summary = analizez_core::review_summary(&report, &self.review_decisions);
+            if let Some(image) = &mut self.image {
+                image.selected = Some(id);
+                image.focus_request = Some(id);
+            }
+            self.zoom = self.zoom.max(160.0);
+            let next_open = candidates.iter().position(|candidate| {
+                candidate.blob_id != id
+                    && self
+                        .review_decisions
+                        .get(candidate.blob_id)
+                        .copied()
+                        .flatten()
+                        .is_none()
+            });
+            self.review_index = next_open.unwrap_or(candidates.len());
+            self.status = tf!(
+                "Prüfung: {} sicher, {} bestätigt, {} aussortiert, {} offen.",
+                "Review: {} sure, {} confirmed, {} rejected, {} open.",
+                summary.sure,
+                summary.confirmed,
+                summary.rejected,
+                summary.open
+            );
+        } else if next {
+            let next_open = candidates
+                .iter()
+                .enumerate()
+                .find_map(|(index, candidate)| {
+                    (index != self.review_index
+                        && self
+                            .review_decisions
+                            .get(candidate.blob_id)
+                            .copied()
+                            .flatten()
+                            .is_none())
+                    .then_some(index)
+                });
+            self.review_index = next_open.unwrap_or(candidates.len());
+        }
+        if !open || close {
+            self.review_open = false;
+        }
+    }
+
+    fn measurement_panel(&mut self, ctx: &egui::Context) {
+        if self.tab != Tab::Analyse {
+            return;
+        }
+        let mut open_review = false;
+        egui::SidePanel::right("measurement")
+            .resizable(true)
+            .default_width(300.0)
+            .min_width(260.0)
+            .max_width(380.0)
+            .show(ctx, |ui| {
+                ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        section_title(ui, crate::text::t("MESSUNG"));
+                        let Some(image) = self.image.as_ref() else {
+                            ui.label(crate::text::t("Bild laden, um zu messen."));
+                            return;
+                        };
+                        let Some(result) = image.result.as_ref() else {
+                            ui.label(crate::text::t("Noch keine Messung."));
+                            return;
+                        };
+                        let report = analizez_core::review(
+                            result,
+                            &self.params,
+                            self.threshold_uniformity.as_ref(),
+                        );
+                        let summary =
+                            analizez_core::review_summary(&report, &self.review_decisions);
+                        let stats = image_stats(
+                            &result.blobs,
+                            result.width,
+                            result.height,
+                            image
+                                .scale_file
+                                .map(|scale| scale * image.file_per_analysis),
+                        );
+                        egui::Grid::new("measurement-summary")
+                            .num_columns(2)
+                            .spacing([10.0, 3.0])
+                            .show(ui, |ui| {
+                                ui.label(tf!("Kandidaten", "Candidates"));
+                                ui.label(
+                                    RichText::new(result.blobs.len().to_string())
+                                        .monospace()
+                                        .strong(),
+                                );
+                                ui.end_row();
+                                ui.label(tf!("Sicher", "Sure"));
+                                ui.label(RichText::new(summary.sure.to_string()).monospace());
+                                ui.end_row();
+                                ui.label(tf!("Bestätigt", "Confirmed"));
+                                ui.label(RichText::new(summary.confirmed.to_string()).monospace());
+                                ui.end_row();
+                                ui.label(tf!("Aussortiert", "Rejected"));
+                                ui.label(RichText::new(summary.rejected.to_string()).monospace());
+                                ui.end_row();
+                                ui.label(tf!("Offen", "Open"));
+                                ui.label(
+                                    RichText::new(summary.open.to_string()).monospace().color(
+                                        if summary.open > 0 {
+                                            Color32::from_rgb(196, 140, 30)
+                                        } else {
+                                            ui.visuals().text_color()
+                                        },
+                                    ),
+                                );
+                                ui.end_row();
+                                ui.label(tf!("Endgültige Zahl", "Final count"));
+                                ui.label(
+                                    RichText::new(summary.final_count().to_string())
+                                        .monospace()
+                                        .strong()
+                                        .size(16.0),
+                                );
+                                ui.end_row();
+                                ui.label("Ø");
+                                ui.label(format!(
+                                    "{} {}",
+                                    fmt_de(stats.mean_d * image.factor(), 2),
+                                    image.unit()
+                                ));
+                                ui.end_row();
+                            });
+                        if summary.open > 0 || !report.uncertain.is_empty() {
+                            ui.add_space(4.0);
+                            if ui
+                                .add(egui::Button::new(
+                                    RichText::new(tf!(
+                                        "Überprüfen ({})",
+                                        "Review ({})",
+                                        report.uncertain.len()
+                                    ))
+                                    .strong(),
+                                ))
+                                .clicked()
+                            {
+                                open_review = true;
+                            }
+                        }
+                        if !report.image_warnings.is_empty() {
+                            ui.add_space(4.0);
+                            for warning in &report.image_warnings {
+                                ui.label(
+                                    RichText::new(format!("! {warning}"))
+                                        .small()
+                                        .color(Color32::from_rgb(196, 140, 30)),
+                                );
+                            }
+                        }
+                        if let Some(qc) = image.qc.as_ref() {
+                            let color = match qc.grade {
+                                0 => Color32::from_rgb(16, 150, 120),
+                                1 => Color32::from_rgb(196, 140, 30),
+                                _ => Color32::from_rgb(200, 70, 60),
+                            };
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(tf!(
+                                    "QC: {}",
+                                    "QC: {}",
+                                    crate::text::grade(qc.grade)
+                                ))
+                                .strong()
+                                .color(color),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    qc.flags
+                                        .iter()
+                                        .map(|flag| crate::text::qc_flag(flag))
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                )
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        if let Some(selected) = image.selected {
+                            if let Some(blob) = result.blobs.iter().find(|blob| blob.id == selected)
+                            {
+                                ui.separator();
+                                section_title(ui, &tf!("AUSGEWÄHLT", "SELECTED"));
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Nr. {} · Ø {} {}",
+                                        blob.id,
+                                        fmt_de(blob.d_eq * image.factor(), 2),
+                                        image.unit()
+                                    ))
+                                    .strong(),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Fläche {} {}² · Rundheit {}",
+                                        fmt_de(blob.area * image.factor() * image.factor(), 1),
+                                        image.unit(),
+                                        fmt_de(blob.roundness, 2)
+                                    ))
+                                    .small(),
+                                );
+                            }
+                        }
+                    });
+            });
+        if open_review {
+            self.review_open = true;
+            self.review_index = 0;
+        }
+    }
+
+    fn bottom_bars(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::bottom("statusbar")
+            .exact_height(22.0)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if let Some(image) = &self.image {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} × {} px",
+                                image.original.0, image.original.1
+                            ))
+                            .small(),
+                        );
+                        ui.separator();
+                        if image.scale_file.is_some() {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{:.3} µm/px",
+                                    image.scale_file.unwrap_or(1.0)
+                                ))
+                                .small(),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(tf!("kein Maßstab", "no scale"))
+                                    .small()
+                                    .color(Color32::from_rgb(196, 120, 30)),
+                            );
+                        }
+                        ui.separator();
+                        ui.label(RichText::new(format!("Zoom {:.0} %", self.zoom)).small());
+                        ui.separator();
+                        if let Some(result) = image.result.as_ref() {
+                            let report = analizez_core::review(
+                                result,
+                                &self.params,
+                                self.threshold_uniformity.as_ref(),
+                            );
+                            let summary =
+                                analizez_core::review_summary(&report, &self.review_decisions);
+                            if summary.open > 0 {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} endgültig · {} offen",
+                                        summary.final_count(),
+                                        summary.open
+                                    ))
+                                    .small()
+                                    .color(Color32::from_rgb(196, 140, 30)),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(format!("{} Objekte", summary.final_count()))
+                                        .small(),
+                                );
+                            }
+                        }
+                    } else {
+                        ui.label(RichText::new(tf!("Bereit", "Ready")).small());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(&self.status).small().weak());
+                    });
+                });
+            });
+
+        if self.image.is_none() {
+            return;
+        }
+        let histogram = self.image.as_ref().map(|image| {
+            let pixels = image.image.as_raw();
+            let step = (pixels.len() / 4 / 160_000).max(1);
+            let mut bins = [0u32; 64];
+            let mut index = 0usize;
+            while index + 2 < pixels.len() {
+                let luma = 0.299 * pixels[index] as f32
+                    + 0.587 * pixels[index + 1] as f32
+                    + 0.114 * pixels[index + 2] as f32;
+                let bin = ((luma / 256.0) * 64.0).floor().clamp(0.0, 63.0) as usize;
+                bins[bin] += 1;
+                index += 4 * step;
+            }
+            bins
+        });
+        egui::TopBottomPanel::bottom("histoband")
+            .exact_height(84.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(tf!("HISTOGRAMM", "HISTOGRAM"))
+                                .size(9.5)
+                                .strong()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        if let Some(bins) = histogram {
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::vec2(260.0, 54.0), Sense::hover());
+                            let painter = ui.painter_at(rect);
+                            painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+                            let peak = bins.iter().copied().max().unwrap_or(1).max(1) as f32;
+                            let width = rect.width() / bins.len() as f32;
+                            for (index, value) in bins.iter().enumerate() {
+                                let height = (*value as f32 / peak) * (rect.height() - 2.0);
+                                painter.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            rect.left() + index as f32 * width,
+                                            rect.bottom() - height,
+                                        ),
+                                        egui::vec2(width.max(1.0), height),
+                                    ),
+                                    0.0,
+                                    Color32::from_rgb(70, 120, 105),
+                                );
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(tf!("ANZEIGE", "DISPLAY"))
+                                .size(9.5)
+                                .strong()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.zoom, 100.0..=400.0)
+                                .text(tf!("Zoom", "Zoom")),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.show_mask, tf!("Schwelle", "Threshold"));
+                            ui.checkbox(&mut self.show_cloud, tf!("Wolke", "Cloud"));
+                            ui.checkbox(&mut self.show_ids, tf!("Nummern", "Numbers"));
+                        });
+                    });
+                });
+            });
+    }
+
     fn central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             if self.tab == Tab::Qc {
@@ -1340,9 +2266,17 @@ impl App {
     fn qc_overview_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(crate::text::t("QC-Übersicht")).size(20.0).strong());
+            ui.label(
+                RichText::new(crate::text::t("QC-Übersicht"))
+                    .size(20.0)
+                    .strong(),
+            );
             if !self.batch_items.is_empty() {
-                let red = self.batch_items.iter().filter(|item| item.grade >= 2).count();
+                let red = self
+                    .batch_items
+                    .iter()
+                    .filter(|item| item.grade >= 2)
+                    .count();
                 let yellow = self
                     .batch_items
                     .iter()
@@ -1362,75 +2296,84 @@ impl App {
             }
         });
         ui.label(
-            RichText::new(crate::text::t("Ampel pro Bild. Klick auf den Namen öffnet das Bild."))
-                .small()
-                .weak(),
+            RichText::new(crate::text::t(
+                "Ampel pro Bild. Klick auf den Namen öffnet das Bild.",
+            ))
+            .small()
+            .weak(),
         );
         if self.batch_items.is_empty() {
             ui.add_space(12.0);
-            ui.label(crate::text::t("Noch keine Stapelauswertung. Links unter Stapelverarbeitung einen Ordner starten."));
+            ui.label(crate::text::t(
+                "Noch keine Stapelauswertung. Links unter Stapelverarbeitung einen Ordner starten.",
+            ));
             return;
         }
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.qc_only_problems, crate::text::t("Nur problematische Bilder"));
+            ui.checkbox(
+                &mut self.qc_only_problems,
+                crate::text::t("Nur problematische Bilder"),
+            );
             if ui.button(crate::text::t("Alle anzeigen")).clicked() {
                 self.qc_only_problems = false;
             }
         });
         ui.separator();
         let mut open: Option<PathBuf> = None;
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("qc-overview-grid")
-                .striped(true)
-                .num_columns(5)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(crate::text::t("Ampel")).strong());
-                    ui.label(RichText::new(crate::text::t("Bild")).strong());
-                    ui.label(RichText::new(crate::text::t("Objekte")).strong());
-                    ui.label(RichText::new(crate::text::t("Grund / Warnung")).strong());
-                    ui.label(RichText::new(crate::text::t("Ordner")).strong());
-                    ui.end_row();
-                    for item in &self.batch_items {
-                        if self.qc_only_problems && item.grade == 0 {
-                            continue;
-                        }
-                        let color = match item.grade {
-                            0 => Color32::from_rgb(46, 190, 120),
-                            1 => Color32::from_rgb(235, 185, 60),
-                            _ => Color32::from_rgb(228, 88, 76),
-                        };
-                        let (dot, response) =
-                            ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-                        ui.painter().circle_filled(dot.center(), 6.0, color);
-                        response.on_hover_text(crate::text::grade(item.grade));
-                        if ui.link(&item.name).clicked() {
-                            open = Some(item.path.clone());
-                        }
-                        ui.label(item.objects.to_string());
-                        let reason = crate::text::qc_flag(&item.reason);
-                        ui.label(
-                            RichText::new(if item.grade >= 2 {
-                                tf!("rot: {}", "red: {}", reason)
-                            } else {
-                                reason
-                            })
-                            .small(),
-                        );
-                        ui.label(
-                            RichText::new(
-                                item.path
-                                    .parent()
-                                    .and_then(|path| path.file_name())
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or("–"),
-                            )
-                            .small()
-                            .weak(),
-                        );
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("qc-overview-grid")
+                    .striped(true)
+                    .num_columns(5)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(crate::text::t("Ampel")).strong());
+                        ui.label(RichText::new(crate::text::t("Bild")).strong());
+                        ui.label(RichText::new(crate::text::t("Objekte")).strong());
+                        ui.label(RichText::new(crate::text::t("Grund / Warnung")).strong());
+                        ui.label(RichText::new(crate::text::t("Ordner")).strong());
                         ui.end_row();
-                    }
-                });
-        });
+                        for item in &self.batch_items {
+                            if self.qc_only_problems && item.grade == 0 {
+                                continue;
+                            }
+                            let color = match item.grade {
+                                0 => Color32::from_rgb(46, 190, 120),
+                                1 => Color32::from_rgb(235, 185, 60),
+                                _ => Color32::from_rgb(228, 88, 76),
+                            };
+                            let (dot, response) =
+                                ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 6.0, color);
+                            response.on_hover_text(crate::text::grade(item.grade));
+                            if ui.link(&item.name).clicked() {
+                                open = Some(item.path.clone());
+                            }
+                            ui.label(item.objects.to_string());
+                            let reason = crate::text::qc_flag(&item.reason);
+                            ui.label(
+                                RichText::new(if item.grade >= 2 {
+                                    tf!("rot: {}", "red: {}", reason)
+                                } else {
+                                    reason
+                                })
+                                .small(),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    item.path
+                                        .parent()
+                                        .and_then(|path| path.file_name())
+                                        .and_then(|name| name.to_str())
+                                        .unwrap_or("–"),
+                                )
+                                .small()
+                                .weak(),
+                            );
+                            ui.end_row();
+                        }
+                    });
+            });
         if let Some(path) = open {
             self.load_path(ctx, &path);
             self.tab = Tab::Analyse;
@@ -1491,9 +2434,11 @@ impl App {
             });
             ui.add_space(6.0);
             ui.label(
-                RichText::new(crate::text::t("JPEG, PNG oder WebP · bleibt lokal im Programm"))
-                    .small()
-                    .weak(),
+                RichText::new(crate::text::t(
+                    "JPEG, PNG oder WebP · bleibt lokal im Programm",
+                ))
+                .small()
+                .weak(),
             );
             if !self.status.is_empty() {
                 ui.add_space(6.0);
@@ -1530,21 +2475,34 @@ impl App {
         }
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new(crate::text::t("ROI-Werkzeug")).small().strong());
+            ui.label(
+                RichText::new(crate::text::t("ROI-Werkzeug"))
+                    .small()
+                    .strong(),
+            );
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Rect), crate::text::t("Rechteck"))
+                .selectable_label(
+                    image.roi_tool == Some(RoiTool::Rect),
+                    crate::text::t("Rechteck"),
+                )
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Rect);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), crate::text::t("Ellipse"))
+                .selectable_label(
+                    image.roi_tool == Some(RoiTool::Ellipse),
+                    crate::text::t("Ellipse"),
+                )
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Ellipse);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), crate::text::t("Freihand"))
+                .selectable_label(
+                    image.roi_tool == Some(RoiTool::Freehand),
+                    crate::text::t("Freihand"),
+                )
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Freehand);
@@ -1558,13 +2516,9 @@ impl App {
                 }
             }
             ui.label(
-                RichText::new(tf!(
-                    "{} Region(en)",
-                    "{} region(s)",
-                    image.rois.len()
-                ))
-                .small()
-                .weak(),
+                RichText::new(tf!("{} Region(en)", "{} region(s)", image.rois.len()))
+                    .small()
+                    .weak(),
             );
             if ui
                 .add_enabled(
@@ -1579,7 +2533,10 @@ impl App {
             let mut want_profile = false;
             if ui
                 .selectable_label(picking, tf!("Linienprofil", "Line profile"))
-                .on_hover_text(tf!("Zwei Punkte setzen; das Profil zeigt die Distanz in µm", "Place two points; the profile shows distance in µm"))
+                .on_hover_text(tf!(
+                    "Zwei Punkte setzen; das Profil zeigt die Distanz in µm",
+                    "Place two points; the profile shows distance in µm"
+                ))
                 .clicked()
             {
                 image.profile_pick = !picking;
@@ -1850,10 +2807,47 @@ impl App {
                     .add_filter(crate::text::t("PDF"), &["pdf"])
                     .save_file()
                 {
+                    let review_report = analizez_core::review(
+                        &result,
+                        &params,
+                        self.threshold_uniformity.as_ref(),
+                    );
+                    let review_summary =
+                        analizez_core::review_summary(&review_report, &self.review_decisions);
+                    let accepted_ids: Vec<usize> = review_report
+                        .sure_ids
+                        .iter()
+                        .copied()
+                        .chain(
+                            review_report
+                                .uncertain
+                                .iter()
+                                .filter(|candidate| {
+                                    self.review_decisions
+                                        .get(candidate.blob_id)
+                                        .copied()
+                                        .flatten()
+                                        == Some(true)
+                                })
+                                .map(|candidate| candidate.blob_id),
+                        )
+                        .collect();
+                    let accepted_blobs: Vec<Blob> = result
+                        .blobs
+                        .iter()
+                        .filter(|blob| accepted_ids.contains(&blob.id))
+                        .cloned()
+                        .collect();
+                    let accepted_stats = image_stats(
+                        &accepted_blobs,
+                        result.width,
+                        result.height,
+                        image.scale_file.map(|scale| scale * image.file_per_analysis),
+                    );
                     let methods = analizez_core::methods_text_lang(
                         &params,
                         image.scale_file,
-                        result.blobs.len(),
+                        accepted_blobs.len(),
                         self.lang,
                     );
                     let a_values = parse_values(&self.group_a_text);
@@ -1882,7 +2876,7 @@ impl App {
                     .map(|second| analizez_core::compare(&result, &second));
                     let slice = parse_number(&self.slice_input);
                     let volume = if slice > 0.0 && image.scale_file.is_some() {
-                        let area: f32 = result.blobs.iter().map(|blob| blob.area).sum();
+                        let area: f32 = accepted_blobs.iter().map(|blob| blob.area).sum();
                         let area_um2 = area * image.factor() * image.factor();
                         Some((area_um2, self.pages.max(1), area_um2 * slice))
                     } else {
@@ -1925,6 +2919,7 @@ impl App {
                         fill_holes: params.fill_holes,
                         roi_count: image.rois.len(),
                         coloc: self.coloc_result.clone(),
+                        review: Some(review_summary),
                         q1_a: stats_a.q1,
                         q3_a: stats_a.q3,
                         q1_b: stats_b.q1,
@@ -1934,8 +2929,8 @@ impl App {
                         &path,
                         &image.name,
                         &image.image,
-                        &result.blobs,
-                        &summaries,
+                        &accepted_blobs,
+                        &accepted_stats,
                         &params,
                         factor,
                         image.qc.as_ref(),
@@ -2003,21 +2998,34 @@ impl App {
             .map(|result| result.blobs.clone())
             .unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(crate::text::t("ROI-Werkzeug")).small().strong());
+            ui.label(
+                RichText::new(crate::text::t("ROI-Werkzeug"))
+                    .small()
+                    .strong(),
+            );
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Rect), crate::text::t("Rechteck"))
+                .selectable_label(
+                    image.roi_tool == Some(RoiTool::Rect),
+                    crate::text::t("Rechteck"),
+                )
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Rect);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), crate::text::t("Ellipse"))
+                .selectable_label(
+                    image.roi_tool == Some(RoiTool::Ellipse),
+                    crate::text::t("Ellipse"),
+                )
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Ellipse);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), crate::text::t("Freihand"))
+                .selectable_label(
+                    image.roi_tool == Some(RoiTool::Freehand),
+                    crate::text::t("Freihand"),
+                )
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Freehand);
@@ -2031,13 +3039,9 @@ impl App {
                 }
             }
             ui.label(
-                RichText::new(tf!(
-                    "{} Region(en)",
-                    "{} region(s)",
-                    image.rois.len()
-                ))
-                .small()
-                .weak(),
+                RichText::new(tf!("{} Region(en)", "{} region(s)", image.rois.len()))
+                    .small()
+                    .weak(),
             );
             if ui
                 .add_enabled(
@@ -2087,7 +3091,9 @@ impl App {
             Some(analizez_core::rasterize(&image.rois, w, h))
         };
         let analysis = match &roi {
-            Some(mask) => analizez_core::analyze_with_roi(&image.image, intensity, &self.params, mask),
+            Some(mask) => {
+                analizez_core::analyze_with_roi(&image.image, intensity, &self.params, mask)
+            }
             None => analizez_core::analyze_with_intensity(&image.image, intensity, &self.params),
         };
         match analysis {
@@ -2128,9 +3134,13 @@ impl App {
                         result.polarity == Polarity::Dark,
                     )
                 };
+                let review_len = result.blobs.len() + 1;
                 image.result = Some(result);
                 image.cloud = Some(cloud);
                 image.qc = Some(qc);
+                self.review_decisions = vec![None; review_len];
+                self.review_index = 0;
+                self.review_open = false;
                 image.ai_flags.clear();
                 image.refresh_textures(ctx);
                 self.protein = None;
@@ -2215,11 +3225,7 @@ impl App {
                 ui.selectable_value(&mut mode, choice, label);
             }
         });
-        ui.label(
-            RichText::new(channel_mode_label(mode))
-                .small()
-                .weak(),
-        );
+        ui.label(RichText::new(channel_mode_label(mode)).small().weak());
         if mode != self.channel_mode {
             self.channel_mode = mode;
             changed = true;
@@ -2230,7 +3236,10 @@ impl App {
                 .enumerate()
             {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.channel_settings[index].enabled, channel_label(&channel));
+                    ui.checkbox(
+                        &mut self.channel_settings[index].enabled,
+                        channel_label(&channel),
+                    );
                     egui::ComboBox::from_id_salt(format!("lut-{index}"))
                         .selected_text(lut_label(self.channel_settings[index].lut))
                         .show_ui(ui, |ui| {
@@ -2375,7 +3384,10 @@ impl App {
                 .max_decimals(2),
         )
         .on_hover_text(crate::text::t("Tröpfchen ist positiv, wenn seine mittlere Intensität mindestens so viel Mal über dem Ring um das Tröpfchen liegt"));
-        if ui.button(crate::text::t("Protein im Tröpfchen messen")).clicked() {
+        if ui
+            .button(crate::text::t("Protein im Tröpfchen messen"))
+            .clicked()
+        {
             self.measure_protein();
         }
         if let Some(stats) = self.protein.clone() {
@@ -2423,12 +3435,21 @@ impl App {
                 .text(crate::text::t("Schwelle B"))
                 .max_decimals(0),
         );
-        if ui.button(crate::text::t("Kolokalisation berechnen")).clicked() {
+        if ui
+            .button(crate::text::t("Kolokalisation berechnen"))
+            .clicked()
+        {
             self.measure_coloc();
         }
         if ui
-            .button(tf!("Kolokalisation im Detail …", "Colocalization in detail …"))
-            .on_hover_text(tf!("Costes-p, Streudiagramm, 2D-Histogramm und Pearson pro Objekt", "Costes p, scatter plot, 2D histogram and Pearson per object"))
+            .button(tf!(
+                "Kolokalisation im Detail …",
+                "Colocalization in detail …"
+            ))
+            .on_hover_text(tf!(
+                "Costes-p, Streudiagramm, 2D-Histogramm und Pearson pro Objekt",
+                "Costes p, scatter plot, 2D histogram and Pearson per object"
+            ))
             .clicked()
         {
             self.coloc_window = true;
@@ -2438,7 +3459,9 @@ impl App {
         }
         if ui
             .button(crate::text::t("Kanäle ausrichten"))
-            .on_hover_text(crate::text::t("Verschiebt Grün per Kreuzkorrelation auf Rot"))
+            .on_hover_text(crate::text::t(
+                "Verschiebt Grün per Kreuzkorrelation auf Rot",
+            ))
             .clicked()
         {
             self.align_channels(ui.ctx());
@@ -2462,7 +3485,11 @@ impl App {
             self.status = crate::text::t("Erst analysieren, dann Protein messen.").to_string();
             return;
         };
-        let values = channel_values(&image.image, self.protein_channel, image.intensity.as_deref());
+        let values = channel_values(
+            &image.image,
+            self.protein_channel,
+            image.intensity.as_deref(),
+        );
         self.protein = Some(protein_stats(
             &values,
             result.width,
@@ -2505,7 +3532,9 @@ impl App {
         } else {
             if ui
                 .button(crate::text::t("Ganzen Ordner auswerten …"))
-                .on_hover_text(crate::text::t("Alle Bilder im Ordner mit den aktuellen Einstellungen messen"))
+                .on_hover_text(crate::text::t(
+                    "Alle Bilder im Ordner mit den aktuellen Einstellungen messen",
+                ))
                 .clicked()
             {
                 self.start_batch();
@@ -2516,7 +3545,9 @@ impl App {
                         .desired_width(180.0)
                         .hint_text(crate::text::t("oder Ordnerpfad")),
                 );
-                if ui.button(crate::text::t("Start")).clicked() && !self.batch_folder.trim().is_empty() {
+                if ui.button(crate::text::t("Start")).clicked()
+                    && !self.batch_folder.trim().is_empty()
+                {
                     self.start_batch_path(PathBuf::from(self.batch_folder.trim()));
                 }
             });
@@ -2538,11 +3569,8 @@ impl App {
         match batch::start(&folder, protocol, self.lang) {
             Ok(handle) => {
                 self.batch = Some(handle);
-                self.batch_message = tf!(
-                    "Starte Ordner: {}",
-                    "Starting folder: {}",
-                    folder.display()
-                );
+                self.batch_message =
+                    tf!("Starte Ordner: {}", "Starting folder: {}", folder.display());
             }
             Err(error) => self.batch_message = crate::text::error(&error),
         }
@@ -2569,9 +3597,11 @@ impl App {
         ui.separator();
         section_title(ui, crate::text::t("PROTOKOLL"));
         ui.label(
-            RichText::new(crate::text::t("Einstellungen als JSON sichern, damit eine Auswertung reproduzierbar bleibt."))
-                .small()
-                .weak(),
+            RichText::new(crate::text::t(
+                "Einstellungen als JSON sichern, damit eine Auswertung reproduzierbar bleibt.",
+            ))
+            .small()
+            .weak(),
         );
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(crate::text::t("Vorlagen:")).small().weak());
@@ -2591,7 +3621,10 @@ impl App {
             }
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.blind, crate::text::t("Blindmodus (Name verbergen)"));
+            ui.checkbox(
+                &mut self.blind,
+                crate::text::t("Blindmodus (Name verbergen)"),
+            );
             ui.label(crate::text::t("Gruppe"));
             ui.add(egui::TextEdit::singleline(&mut self.group).desired_width(40.0));
         });
@@ -2622,7 +3655,8 @@ impl App {
                     match Protocol::load_checked(&path) {
                         Ok(loaded) => {
                             self.pending_protocol = Some(loaded);
-                            self.status = crate::text::t("Protokoll geprüft. Vorschau ansehen.").to_string();
+                            self.status =
+                                crate::text::t("Protokoll geprüft. Vorschau ansehen.").to_string();
                         }
                         Err(error) => self.status = crate::text::error(&error),
                     }
@@ -2639,7 +3673,8 @@ impl App {
                     .and_then(|text| analizez_core::fiji_csv::parse(&text))
                 {
                     Ok(table) => {
-                        self.fiji_area_col = pick_column(&table.header, &["area", "fläche", "flaeche"], 0);
+                        self.fiji_area_col =
+                            pick_column(&table.header, &["area", "fläche", "flaeche"], 0);
                         self.fiji_diam_col = pick_column(
                             &table.header,
                             &["diam", "d_eq", "equivalent", "feret"],
@@ -3104,9 +4139,11 @@ impl App {
                 .show(ctx, |ui| {
                     if pending.warnings.is_empty() {
                         ui.label(
-                            RichText::new(crate::text::t("Protokoll ist vollständig und die Prüfsumme stimmt."))
-                                .small()
-                                .color(Color32::from_rgb(16, 150, 120)),
+                            RichText::new(crate::text::t(
+                                "Protokoll ist vollständig und die Prüfsumme stimmt.",
+                            ))
+                            .small()
+                            .color(Color32::from_rgb(16, 150, 120)),
                         );
                     } else {
                         for warning in &pending.warnings {
@@ -3152,7 +4189,11 @@ impl App {
                                 crate::text::t("Polarität"),
                                 polarity_label(&protocol.params.polarity),
                             );
-                            preview_row(ui, crate::text::t("Kanal"), channel_label(&protocol.params.channel));
+                            preview_row(
+                                ui,
+                                crate::text::t("Kanal"),
+                                channel_label(&protocol.params.channel),
+                            );
                             preview_row(
                                 ui,
                                 crate::text::t("Protein-Kanal"),
@@ -3255,6 +4296,7 @@ impl App {
             return;
         }
         let step = self.assistant.step;
+        let dark = self.dark;
         let mut action = None;
         let image_name = self.image.as_ref().map(|image| image.name.clone());
         let scale_source = self
@@ -3292,16 +4334,24 @@ impl App {
             .default_width(500.0)
             .show(ctx, |ui| {
                 ui.set_max_width(480.0);
-                ui.label(
-                    RichText::new(tf!(
-                        "Schritt {} von 4",
-                        "Step {} of 4",
-                        step + 1
-                    ))
-                    .small()
-                    .strong()
-                    .color(Color32::from_rgb(16, 150, 120)),
-                );
+                ui.horizontal(|ui| {
+                    draw_logo_size(ui, dark, 38.0);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("analizez").size(16.0).strong());
+                        ui.label(
+                            RichText::new(tf!(
+                                "Schritt {} von 4",
+                                "Step {} of 4",
+                                step + 1
+                            ))
+                            .small()
+                            .strong()
+                            .color(Color32::from_rgb(16, 150, 120)),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
                 ui.add_space(4.0);
                 match step {
                     0 => {
@@ -3507,7 +4557,10 @@ impl App {
 
     fn pick_image(&mut self, ctx: &egui::Context) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter(crate::text::t("Bilder"), &["png", "jpg", "jpeg", "webp", "tif", "tiff"])
+            .add_filter(
+                crate::text::t("Bilder"),
+                &["png", "jpg", "jpeg", "webp", "tif", "tiff"],
+            )
             .pick_file()
         {
             self.load_path(ctx, &path);
@@ -3892,7 +4945,9 @@ impl App {
             image.calibrating = true;
             image.calib_points.clear();
             self.calib_length.clear();
-            self.status = crate::text::t("Maßstab: zwei Punkte auf einer bekannten Strecke anklicken.").to_string();
+            self.status =
+                crate::text::t("Maßstab: zwei Punkte auf einer bekannten Strecke anklicken.")
+                    .to_string();
         }
     }
 
@@ -3927,10 +4982,9 @@ impl App {
         let analysis_distance = (b - a).length();
         let file_distance = analysis_distance * file_per_analysis;
         if file_distance < 1.0 {
-            self.status = crate::text::t(
-                "Die Strecke ist zu kurz. Bitte weiter auseinander klicken.",
-            )
-            .to_string();
+            self.status =
+                crate::text::t("Die Strecke ist zu kurz. Bitte weiter auseinander klicken.")
+                    .to_string();
             return;
         }
         let scale = um / file_distance;
@@ -3947,7 +5001,8 @@ impl App {
             return;
         };
         if image.rois.is_empty() {
-            self.status = crate::text::t("Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.").to_string();
+            self.status =
+                crate::text::t("Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.").to_string();
             return;
         }
         let (w, h) = image.image.dimensions();
@@ -3979,9 +5034,8 @@ impl App {
                 )
             }
             Err(error) => {
-                self.status = crate::text::error(&format!(
-                    "Maske speichern fehlgeschlagen: {error}"
-                ))
+                self.status =
+                    crate::text::error(&format!("Maske speichern fehlgeschlagen: {error}"))
             }
         }
     }
@@ -3992,7 +5046,8 @@ impl App {
             return;
         };
         if image.rois.is_empty() {
-            self.status = crate::text::t("Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.").to_string();
+            self.status =
+                crate::text::t("Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.").to_string();
             return;
         }
         let Some(path) = rfd::FileDialog::new()
@@ -4014,9 +5069,8 @@ impl App {
                 )
             }
             Err(error) => {
-                self.status = crate::text::error(&format!(
-                    "ROI-ZIP speichern fehlgeschlagen: {error}"
-                ))
+                self.status =
+                    crate::text::error(&format!("ROI-ZIP speichern fehlgeschlagen: {error}"))
             }
         }
     }
@@ -4026,7 +5080,10 @@ impl App {
             self.status = crate::text::t("Bitte zuerst ein Bild laden.").to_string();
             return;
         };
-        let source = image.pre_flat.clone().unwrap_or_else(|| image.image.clone());
+        let source = image
+            .pre_flat
+            .clone()
+            .unwrap_or_else(|| image.image.clone());
         let corrected = match analizez_core::flat_field(&source, self.flat_radius.max(1)) {
             Ok(corrected) => corrected,
             Err(error) => {
@@ -4099,8 +5156,7 @@ impl App {
         image.result = None;
         self.flat_field = false;
         self.run_analysis(ctx);
-        self.status = crate::text::t("Flat-Field aus: Originalbild wiederhergestellt.")
-            .to_string();
+        self.status = crate::text::t("Flat-Field aus: Originalbild wiederhergestellt.").to_string();
     }
 
     fn flat_preview_window(&mut self, ctx: &egui::Context) {
@@ -4114,9 +5170,11 @@ impl App {
             .resizable(true)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new(crate::text::t("Links Original, rechts mit Hintergrundausgleich."))
-                        .small()
-                        .weak(),
+                    RichText::new(crate::text::t(
+                        "Links Original, rechts mit Hintergrundausgleich.",
+                    ))
+                    .small()
+                    .weak(),
                 );
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
@@ -4145,7 +5203,11 @@ impl App {
         } else if close {
             self.flat_candidate = None;
             self.flat_preview = None;
-            if self.image.as_ref().is_none_or(|image| image.pre_flat.is_none()) {
+            if self
+                .image
+                .as_ref()
+                .is_none_or(|image| image.pre_flat.is_none())
+            {
                 self.flat_field = false;
             }
         }
@@ -4153,7 +5215,8 @@ impl App {
 
     fn project_stack(&mut self, ctx: &egui::Context, mode: analizez_core::Projection) {
         let Some(path) = self.source_path.clone() else {
-            self.status = crate::text::t("Für die Projektion wird eine Bilddatei gebraucht.").to_string();
+            self.status =
+                crate::text::t("Für die Projektion wird eine Bilddatei gebraucht.").to_string();
             return;
         };
         let mut images = Vec::new();
@@ -4161,10 +5224,8 @@ impl App {
             match import::load(&path, page) {
                 Ok(loaded) => images.push(loaded.image),
                 Err(error) => {
-                    self.status = crate::text::error(&format!(
-                        "Ebene {} nicht lesbar: {error}",
-                        page + 1
-                    ));
+                    self.status =
+                        crate::text::error(&format!("Ebene {} nicht lesbar: {error}", page + 1));
                     return;
                 }
             }
@@ -4331,7 +5392,11 @@ impl App {
         match project.save(&path) {
             Ok(()) => {
                 self.project_path = Some(path.clone());
-                self.status = tf!("Projekt gespeichert: {}", "Project saved: {}", path.display());
+                self.status = tf!(
+                    "Projekt gespeichert: {}",
+                    "Project saved: {}",
+                    path.display()
+                );
             }
             Err(error) => self.status = crate::text::error(&error),
         }
@@ -4439,7 +5504,11 @@ impl App {
         }
         self.math_a = math_channel_from_key(&project.math_a);
         self.math_b = math_channel_from_key(&project.math_b);
-        self.math_op = if project.math_op == "Ratio" { MathOp::Ratio } else { MathOp::Subtract };
+        self.math_op = if project.math_op == "Ratio" {
+            MathOp::Ratio
+        } else {
+            MathOp::Subtract
+        };
         self.roi_exclude = project.roi_exclude;
         self.slice_input = project.slice_um.clone();
         self.flat_field = project.flat_field;
@@ -4489,7 +5558,12 @@ impl App {
             )
             .to_string()
         } else {
-            tf!("Projekt geladen: {}", "Project loaded: {}", project.saved_at).to_string()
+            tf!(
+                "Projekt geladen: {}",
+                "Project loaded: {}",
+                project.saved_at
+            )
+            .to_string()
         };
     }
 
@@ -4499,7 +5573,11 @@ impl App {
             return;
         };
         let (w, h) = image.image.dimensions();
-        let values = channel_values(&image.image, self.params.channel, image.intensity.as_deref());
+        let values = channel_values(
+            &image.image,
+            self.params.channel,
+            image.intensity.as_deref(),
+        );
         let dark = match &self.params.polarity {
             Polarity::Dark => true,
             Polarity::Bright => false,
@@ -4509,7 +5587,8 @@ impl App {
                 .map(|result| result.polarity == Polarity::Dark)
                 .unwrap_or(true),
         };
-        self.threshold_compare = analizez_core::threshold::compare(&values, w as usize, h as usize, dark);
+        self.threshold_compare =
+            analizez_core::threshold::compare(&values, w as usize, h as usize, dark);
         self.threshold_uniformity = Some(analizez_core::background_uniformity(
             &values,
             w as usize,
@@ -4620,14 +5699,8 @@ CV {:.1} % · max/min {:.2}",
         let a = channel_values(&image.image, self.coloc_a, image.intensity.as_deref());
         let b = channel_values(&image.image, self.coloc_b, image.intensity.as_deref());
         let coloc = analizez_core::coloc::colocalization(&a, &b, &self.coloc_options);
-        self.coloc_objects = analizez_core::coloc::per_object(
-            &a,
-            &b,
-            &result.mask,
-            result.width,
-            result.height,
-            30,
-        );
+        self.coloc_objects =
+            analizez_core::coloc::per_object(&a, &b, &result.mask, result.width, result.height, 30);
         self.coloc_pixels = analizez_core::coloc::scatter(&a, &b, 3000);
         self.coloc_hist = analizez_core::coloc::histogram_2d(&a, &b, 64);
         self.coloc = Some(ColocStats {
@@ -4643,7 +5716,10 @@ CV {:.1} % · max/min {:.2}",
         self.status = tf!(
             "Kolokalisation berechnet: {} Pixel, {} Zufallstests.",
             "Colocalization computed: {} pixels, {} randomizations.",
-            self.coloc_result.as_ref().map(|value| value.pixels).unwrap_or(0),
+            self.coloc_result
+                .as_ref()
+                .map(|value| value.pixels)
+                .unwrap_or(0),
             self.coloc_options.permutations
         );
     }
@@ -4806,7 +5882,11 @@ CV {:.1} % · max/min {:.2}",
 
     fn export_coloc_csv(&mut self) {
         let Some(result) = &self.coloc_result else {
-            self.status = tf!("Erst die Kolokalisation berechnen.", "Compute the colocalization first.").to_string();
+            self.status = tf!(
+                "Erst die Kolokalisation berechnen.",
+                "Compute the colocalization first."
+            )
+            .to_string();
             return;
         };
         let Some(path) = rfd::FileDialog::new()
@@ -4829,7 +5909,10 @@ CV {:.1} % · max/min {:.2}",
         ] {
             text.push_str(&format!("{key};{value:.6}\r\n"));
         }
-        text.push_str(&format!("Permutationen;{}\r\nSeed;{}\r\n", result.permutations, result.seed));
+        text.push_str(&format!(
+            "Permutationen;{}\r\nSeed;{}\r\n",
+            result.permutations, result.seed
+        ));
         text.push_str("\r\nObjekt;x;y;Pixel;Pearson\r\n");
         for row in &self.coloc_objects {
             text.push_str(&format!(
@@ -4839,7 +5922,9 @@ CV {:.1} % · max/min {:.2}",
         }
         match std::fs::write(&path, text) {
             Ok(()) => self.status = tf!("Gespeichert: {}", "Saved: {}", path.display()),
-            Err(error) => self.status = crate::text::error(&format!("Speichern fehlgeschlagen: {error}")),
+            Err(error) => {
+                self.status = crate::text::error(&format!("Speichern fehlgeschlagen: {error}"))
+            }
         }
     }
 
@@ -4855,7 +5940,11 @@ CV {:.1} % · max/min {:.2}",
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(tf!("Breite", "Width"));
-                    ui.add(egui::Slider::new(&mut self.profile_width, 1.0..=21.0).suffix(" px").max_decimals(0));
+                    ui.add(
+                        egui::Slider::new(&mut self.profile_width, 1.0..=21.0)
+                            .suffix(" px")
+                            .max_decimals(0),
+                    );
                     ui.label(tf!(
                         "Zwei Punkte im Bild setzen.",
                         "Place two points on the image."
@@ -4871,8 +5960,14 @@ CV {:.1} % · max/min {:.2}",
                     let a = image.profile_points[0];
                     let b = image.profile_points[1];
                     let (w, h) = image.image.dimensions();
-                    let values = channel_values(&image.image, self.params.channel, image.intensity.as_deref());
-                    let um = image.scale_file.map(|scale| scale * image.file_per_analysis);
+                    let values = channel_values(
+                        &image.image,
+                        self.params.channel,
+                        image.intensity.as_deref(),
+                    );
+                    let um = image
+                        .scale_file
+                        .map(|scale| scale * image.file_per_analysis);
                     self.profile_points = analizez_core::line_profile(
                         &values,
                         w,
@@ -4898,21 +5993,49 @@ CV {:.1} % · max/min {:.2}",
                     } else {
                         "px"
                     };
-                    let max_distance = self.profile_points.last().map(|point| point.distance_um).unwrap_or(1.0);
-                    let max_value = self.profile_points.iter().map(|point| point.value).fold(0.0f32, f32::max).max(1.0);
-                    let min_value = self.profile_points.iter().map(|point| point.value).fold(max_value, f32::min);
-                    let (response, painter) = ui.allocate_painter(egui::vec2(480.0, 240.0), Sense::hover());
+                    let max_distance = self
+                        .profile_points
+                        .last()
+                        .map(|point| point.distance_um)
+                        .unwrap_or(1.0);
+                    let max_value = self
+                        .profile_points
+                        .iter()
+                        .map(|point| point.value)
+                        .fold(0.0f32, f32::max)
+                        .max(1.0);
+                    let min_value = self
+                        .profile_points
+                        .iter()
+                        .map(|point| point.value)
+                        .fold(max_value, f32::min);
+                    let (response, painter) =
+                        ui.allocate_painter(egui::vec2(480.0, 240.0), Sense::hover());
                     let rect = response.rect.shrink(14.0);
                     painter.rect_filled(response.rect, 3.0, Color32::from_rgb(245, 243, 236));
-                    painter.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0_f32, Color32::from_gray(80)));
-                    painter.line_segment([rect.left_bottom(), rect.left_top()], Stroke::new(1.0_f32, Color32::from_gray(80)));
+                    painter.line_segment(
+                        [rect.left_bottom(), rect.right_bottom()],
+                        Stroke::new(1.0_f32, Color32::from_gray(80)),
+                    );
+                    painter.line_segment(
+                        [rect.left_bottom(), rect.left_top()],
+                        Stroke::new(1.0_f32, Color32::from_gray(80)),
+                    );
                     let mut points = Vec::new();
                     for point in &self.profile_points {
-                        let x = rect.left() + rect.width() * (point.distance_um / max_distance.max(1e-6)).clamp(0.0, 1.0);
-                        let y = rect.bottom() - rect.height() * ((point.value - min_value) / (max_value - min_value).max(1e-6)).clamp(0.0, 1.0);
+                        let x = rect.left()
+                            + rect.width()
+                                * (point.distance_um / max_distance.max(1e-6)).clamp(0.0, 1.0);
+                        let y = rect.bottom()
+                            - rect.height()
+                                * ((point.value - min_value) / (max_value - min_value).max(1e-6))
+                                    .clamp(0.0, 1.0);
                         points.push(egui::pos2(x, y));
                     }
-                    painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, Color32::from_rgb(16, 120, 105))));
+                    painter.add(egui::Shape::line(
+                        points,
+                        Stroke::new(1.8_f32, Color32::from_rgb(16, 120, 105)),
+                    ));
                     ui.label(
                         RichText::new(format!(
                             "{} {:.2} {unit} · min {:.0} · max {:.0} · {} Punkte",
@@ -4932,11 +6055,21 @@ CV {:.1} % · max/min {:.2}",
                         {
                             let mut text = String::from("\u{FEFF}Distanz;Intensitaet\r\n");
                             for point in &self.profile_points {
-                                text.push_str(&format!("{:.6};{:.4}\r\n", point.distance_um, point.value));
+                                text.push_str(&format!(
+                                    "{:.6};{:.4}\r\n",
+                                    point.distance_um, point.value
+                                ));
                             }
                             match std::fs::write(&path, text) {
-                                Ok(()) => self.status = tf!("Gespeichert: {}", "Saved: {}", path.display()),
-                                Err(error) => self.status = crate::text::error(&format!("Speichern fehlgeschlagen: {error}")),
+                                Ok(()) => {
+                                    self.status =
+                                        tf!("Gespeichert: {}", "Saved: {}", path.display())
+                                }
+                                Err(error) => {
+                                    self.status = crate::text::error(&format!(
+                                        "Speichern fehlgeschlagen: {error}"
+                                    ))
+                                }
                             }
                         }
                     }
@@ -4951,12 +6084,18 @@ CV {:.1} % · max/min {:.2}",
         }
         let mut open = self.series_window;
         egui::Window::new(tf!("Zeitreihe und Tracking", "Time series and tracking"))
+            .id(egui::Id::new("analizez-series-view"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .open(&mut open)
-            .default_width(720.0)
+            .default_size(egui::vec2(720.0, 360.0))
+            .min_width(700.0)
+            .min_height(320.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button(tf!("Ordner wählen …", "Choose folder …")).clicked() {
+                    if ui
+                        .button(tf!("Ordner wählen …", "Choose folder …"))
+                        .clicked()
+                    {
                         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                             self.series_folder = folder.to_string_lossy().to_string();
                         }
@@ -4969,7 +6108,9 @@ CV {:.1} % · max/min {:.2}",
                 });
                 ui.horizontal(|ui| {
                     ui.label(tf!("Zeit zwischen Frames", "Time between frames"));
-                    ui.add(egui::TextEdit::singleline(&mut self.series_interval).desired_width(50.0));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.series_interval).desired_width(50.0),
+                    );
                     ui.label("s");
                     ui.label(tf!("Max. Sprung", "Max. shift"));
                     ui.add(egui::TextEdit::singleline(&mut self.series_shift).desired_width(50.0));
@@ -4979,7 +6120,8 @@ CV {:.1} % · max/min {:.2}",
                         let interval = parse_number(&self.series_interval).max(0.001);
                         let shift = parse_number(&self.series_shift).max(0.0);
                         let scale = self.image.as_ref().and_then(|image| image.scale_file);
-                        match series::analyze_folder(&folder, &self.params, scale, interval, shift) {
+                        match series::analyze_folder(&folder, &self.params, scale, interval, shift)
+                        {
                             Ok(result) => {
                                 self.series_message = tf!(
                                     "{} Frames, {} Spuren, längste Spur {} Frames.",
@@ -5021,7 +6163,15 @@ CV {:.1} % · max/min {:.2}",
                             for track in &result.tracks {
                                 ui.label(track.id.to_string());
                                 ui.label(track.points.len().to_string());
-                                ui.label(format!("{:.2} µm", track.path_length * self.image.as_ref().and_then(|image| image.scale_file).unwrap_or(1.0)));
+                                ui.label(format!(
+                                    "{:.2} µm",
+                                    track.path_length
+                                        * self
+                                            .image
+                                            .as_ref()
+                                            .and_then(|image| image.scale_file)
+                                            .unwrap_or(1.0)
+                                ));
                                 ui.label(format!("{:.2} px", track.displacement));
                                 ui.label(format!("{:.3} µm/s", track.speed_um_per_s));
                                 ui.label(format!("{:+.1}", track.area_change_percent));
@@ -5036,7 +6186,11 @@ CV {:.1} % · max/min {:.2}",
 
     fn export_series_csv(&mut self) {
         let Some(result) = &self.series else {
-            self.status = tf!("Erst eine Zeitreihe auswerten.", "Analyse a time series first.").to_string();
+            self.status = tf!(
+                "Erst eine Zeitreihe auswerten.",
+                "Analyse a time series first."
+            )
+            .to_string();
             return;
         };
         let Some(path) = rfd::FileDialog::new()
@@ -5046,28 +6200,45 @@ CV {:.1} % · max/min {:.2}",
         else {
             return;
         };
-        let mut text = String::from("\u{FEFF}Track;Frame;X_px;Y_px;Flaeche_px2;D_eq_px;Mittelwert\r\n");
+        let mut text =
+            String::from("\u{FEFF}Track;Frame;X_px;Y_px;Flaeche_px2;D_eq_px;Mittelwert\r\n");
         for track in &result.tracks {
             for point in &track.points {
                 text.push_str(&format!(
                     "{};{};{:.2};{:.2};{:.1};{:.2};{:.2}\r\n",
-                    track.id, point.frame, point.x, point.y, point.area, point.d_eq, point.mean_intensity
+                    track.id,
+                    point.frame,
+                    point.x,
+                    point.y,
+                    point.area,
+                    point.d_eq,
+                    point.mean_intensity
                 ));
             }
         }
         match std::fs::write(&path, text) {
             Ok(()) => self.status = tf!("Gespeichert: {}", "Saved: {}", path.display()),
-            Err(error) => self.status = crate::text::error(&format!("Speichern fehlgeschlagen: {error}")),
+            Err(error) => {
+                self.status = crate::text::error(&format!("Speichern fehlgeschlagen: {error}"))
+            }
         }
     }
 
     fn open_stack(&mut self, ctx: &egui::Context) {
         let Some(path) = self.source_path.clone() else {
-            self.status = tf!("Für die Orthogonalansicht eine Bilddatei öffnen.", "Open an image file for the orthogonal view.").to_string();
+            self.status = tf!(
+                "Für die Orthogonalansicht eine Bilddatei öffnen.",
+                "Open an image file for the orthogonal view."
+            )
+            .to_string();
             return;
         };
         if self.pages <= 1 {
-            self.status = tf!("Dieses Bild hat nur eine Ebene.", "This image has only one plane.").to_string();
+            self.status = tf!(
+                "Dieses Bild hat nur eine Ebene.",
+                "This image has only one plane."
+            )
+            .to_string();
             return;
         }
         let mut images = Vec::new();
@@ -5084,6 +6255,22 @@ CV {:.1} % · max/min {:.2}",
             images.first().map(|image| image.width() / 2).unwrap_or(0),
             images.first().map(|image| image.height() / 2).unwrap_or(0),
         ];
+        // Start at the first detected object, not at an empty centre.
+        if let Some(image) = &self.image {
+            if let Some(blob) = image
+                .result
+                .as_ref()
+                .and_then(|result| result.blobs.first())
+            {
+                let scale = image.preview_scale.max(1e-6);
+                let width = images.first().map(|image| image.width()).unwrap_or(1);
+                let height = images.first().map(|image| image.height()).unwrap_or(1);
+                self.stack_cursor = [
+                    ((blob.cx / scale).round() as u32).min(width.saturating_sub(1)),
+                    ((blob.cy / scale).round() as u32).min(height.saturating_sub(1)),
+                ];
+            }
+        }
         self.stack_images = images;
         self.refresh_orthogonal(ctx);
         self.stack_open = true;
@@ -5093,7 +6280,11 @@ CV {:.1} % · max/min {:.2}",
         if self.stack_images.is_empty() {
             return;
         }
-        match analizez_core::orthogonal(&self.stack_images, self.stack_cursor[0], self.stack_cursor[1]) {
+        match analizez_core::orthogonal(
+            &self.stack_images,
+            self.stack_cursor[0],
+            self.stack_cursor[1],
+        ) {
             Ok(views) => {
                 self.stack_xz = Some(ctx.load_texture(
                     "stack-xz",
@@ -5123,9 +6314,11 @@ CV {:.1} % · max/min {:.2}",
         let mut open = self.stack_open;
         let mut changed = false;
         egui::Window::new(tf!("Orthogonalansicht", "Orthogonal view"))
+            .id(egui::Id::new("analizez-ortho-view"))
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .open(&mut open)
-            .default_width(760.0)
+            .default_size(egui::vec2(760.0, 340.0))
+            .min_height(340.0)
             .show(ctx, |ui| {
                 ui.label(tf!(
                     "XZ und YZ an der gewählten Position. Die Ansicht ist eine einzelne Linie durch den Stapel, keine Projektion.",
@@ -5142,12 +6335,14 @@ CV {:.1} % · max/min {:.2}",
                 ui.horizontal(|ui| {
                     if let Some(texture) = &self.stack_xz {
                         ui.vertical(|ui| {
+                            ui.set_min_size(egui::vec2(330.0, 246.0));
                             ui.label(RichText::new("XZ").strong().small());
                             ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(330.0, 220.0)));
                         });
                     }
                     if let Some(texture) = &self.stack_yz {
                         ui.vertical(|ui| {
+                            ui.set_min_size(egui::vec2(330.0, 246.0));
                             ui.label(RichText::new("YZ").strong().small());
                             ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(330.0, 220.0)));
                         });
@@ -5179,7 +6374,11 @@ CV {:.1} % · max/min {:.2}",
         match set.save(&path) {
             Ok(()) => {
                 self.roi_set = Some(set);
-                self.roi_set_message = tf!("ROI-Satz gespeichert: {}", "ROI set saved: {}", path.display());
+                self.roi_set_message = tf!(
+                    "ROI-Satz gespeichert: {}",
+                    "ROI set saved: {}",
+                    path.display()
+                );
             }
             Err(error) => self.roi_set_message = crate::text::error(&error),
         }
@@ -5209,7 +6408,8 @@ CV {:.1} % · max/min {:.2}",
 
     fn transfer_roi_set(&mut self, ctx: &egui::Context) {
         let Some(set) = &self.roi_set else {
-            self.roi_set_message = tf!("Erst einen ROI-Satz laden.", "Load an ROI set first.").to_string();
+            self.roi_set_message =
+                tf!("Erst einen ROI-Satz laden.", "Load an ROI set first.").to_string();
             return;
         };
         let Some(image) = &mut self.image else {
@@ -5226,7 +6426,11 @@ CV {:.1} % · max/min {:.2}",
         image.selected_roi = None;
         image.roi_dirty = true;
         self.roi_set_message = warning.unwrap_or_else(|| {
-            tf!("ROI-Satz auf das Bild übertragen.", "ROI set transferred to the image.").to_string()
+            tf!(
+                "ROI-Satz auf das Bild übertragen.",
+                "ROI set transferred to the image."
+            )
+            .to_string()
         });
         self.run_analysis(ctx);
     }
@@ -5281,10 +6485,7 @@ impl eframe::App for App {
                         errors
                     )
                 }
-                Err(error) => tf!(
-                    "Stapel abgebrochen: {error}",
-                    "Batch cancelled: {error}"
-                ),
+                Err(error) => tf!("Stapel abgebrochen: {error}", "Batch cancelled: {error}"),
             };
         }
 
@@ -5314,11 +6515,7 @@ impl eframe::App for App {
                 .show(ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.label(
-                            RichText::new(tf!(
-                                "Bild hier ablegen",
-                                "Drop image here"
-                            ))
-                            .strong(),
+                            RichText::new(tf!("Bild hier ablegen", "Drop image here")).strong(),
                         );
                     });
                 });
@@ -5362,7 +6559,9 @@ impl eframe::App for App {
                 }
             }
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals)) {
+        if ctx.input(|input| {
+            input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals)
+        }) {
             self.zoom = (self.zoom + 25.0).min(400.0);
         }
         if ctx.input(|input| input.key_pressed(egui::Key::Minus)) {
@@ -5378,12 +6577,15 @@ impl eframe::App for App {
         self.flat_preview_window(ctx);
         self.protocol_preview_window(ctx);
         self.confirm_reset_window(ctx);
+        self.review_window(ctx);
         self.top_bar(ctx);
         match self.tab {
             Tab::Analyse => self.left_panel(ctx),
             Tab::Ki => self.ai_panel(ctx),
             Tab::Qc => {}
         }
+        self.measurement_panel(ctx);
+        self.bottom_bars(ctx);
         self.central_panel(ctx);
         self.assistant_window(ctx);
         if self.image.as_ref().is_some_and(|image| image.roi_dirty) {
@@ -5463,7 +6665,9 @@ fn export_figure_file(
 ) -> String {
     let options = analizez_core::FigureOptions {
         title: image.name.clone(),
-        scale_um_per_px: image.scale_file.map(|scale| scale * image.file_per_analysis),
+        scale_um_per_px: image
+            .scale_file
+            .map(|scale| scale * image.file_per_analysis),
         object_color: [255, 178, 72],
         label_objects: labels,
     };
@@ -5473,7 +6677,11 @@ fn export_figure_file(
         analizez_core::figure::pdf(path, &image.image, blobs, &options)
     };
     match outcome {
-        Ok(()) => tf!("Abbildung gespeichert: {}", "Figure saved: {}", path.display()),
+        Ok(()) => tf!(
+            "Abbildung gespeichert: {}",
+            "Figure saved: {}",
+            path.display()
+        ),
         Err(error) => crate::text::error(&error),
     }
 }
@@ -5596,6 +6804,17 @@ fn protocol_warning_text(warning: &ProtocolWarning) -> String {
     }
 }
 
+fn tab_button(ui: &mut Ui, current: &mut Tab, value: Tab, label: impl Into<String>) {
+    let selected = *current == value;
+    let text = RichText::new(label.into()).size(13.0);
+    if ui
+        .add(egui::Button::new(if selected { text.strong() } else { text }).frame(selected))
+        .clicked()
+    {
+        *current = value;
+    }
+}
+
 fn section_title(ui: &mut Ui, title: &str) {
     ui.add_space(4.0);
     ui.label(
@@ -5608,31 +6827,16 @@ fn section_title(ui: &mut Ui, title: &str) {
 }
 
 fn draw_logo(ui: &mut Ui, dark: bool) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), Sense::hover());
-    let painter = ui.painter();
-    let background = if dark {
-        Color32::from_rgb(20, 20, 22)
+    draw_logo_size(ui, dark, 40.0);
+}
+
+fn draw_logo_size(ui: &mut Ui, dark: bool, size: f32) {
+    let source = if dark {
+        egui::include_image!("../assets/logo-on-dark.png")
     } else {
-        Color32::from_rgb(252, 252, 252)
+        egui::include_image!("../assets/logo-on-light.png")
     };
-    let foreground = if dark {
-        Color32::from_rgb(212, 212, 216)
-    } else {
-        Color32::from_rgb(26, 26, 28)
-    };
-    painter.rect_filled(rect, egui::Rounding::same(10.0), background);
-    painter.text(
-        rect.center() + egui::vec2(-3.0, -1.0),
-        Align2::CENTER_CENTER,
-        "a",
-        FontId::proportional(28.0),
-        foreground,
-    );
-    painter.circle_filled(
-        egui::pos2(rect.right() - 10.0, rect.bottom() - 10.0),
-        4.0,
-        Color32::from_rgb(16, 185, 129),
-    );
+    ui.add(egui::Image::new(source).fit_to_exact_size(egui::vec2(size, size)));
 }
 
 fn example_panel(ui: &mut Ui, run: &ExampleRun) {
@@ -5729,11 +6933,7 @@ fn render_results(
             fmt_de(stats.median_d * factor, 2),
             unit.to_string(),
         ),
-        (
-            "SD",
-            fmt_de(stats.sd_d * factor, 2),
-            unit.to_string(),
-        ),
+        ("SD", fmt_de(stats.sd_d * factor, 2), unit.to_string()),
         ("CV", fmt_de(stats.cv_percent, 1), "%".to_string()),
         (
             "D10 / D50 / D90",
@@ -5840,9 +7040,11 @@ fn histogram(ui: &mut Ui, values: &[f32], unit: &str, count: usize) {
         });
         if values.is_empty() {
             ui.label(
-                RichText::new(crate::text::t("Keine Werte. Schwelle oder Mindestgröße ändern."))
-                    .small()
-                    .weak(),
+                RichText::new(crate::text::t(
+                    "Keine Werte. Schwelle oder Mindestgröße ändern.",
+                ))
+                .small()
+                .weak(),
             );
             return;
         }
@@ -6305,7 +7507,11 @@ fn object_table(
 
 fn sort_header(ui: &mut Ui, state: &mut ObjectTableState, sort: BlobSort, label: &str) {
     let arrow = if state.sort == sort {
-        if state.descending { " ↓" } else { " ↑" }
+        if state.descending {
+            " ↓"
+        } else {
+            " ↑"
+        }
     } else {
         ""
     };
@@ -6471,11 +7677,7 @@ fn channel_choices() -> [(Channel, &'static str); 4] {
     ]
 }
 
-fn channel_values(
-    image: &image::RgbaImage,
-    channel: Channel,
-    raw: Option<&[f32]>,
-) -> Vec<f32> {
+fn channel_values(image: &image::RgbaImage, channel: Channel, raw: Option<&[f32]>) -> Vec<f32> {
     if channel == Channel::Luma {
         if let Some(raw) = raw {
             if raw.len() == image.width() as usize * image.height() as usize {
@@ -6496,10 +7698,7 @@ fn channel_values(
         .collect()
 }
 
-fn preview_texture(
-    ctx: &egui::Context,
-    image: &image::RgbaImage,
-) -> (egui::TextureHandle, f32) {
+fn preview_texture(ctx: &egui::Context, image: &image::RgbaImage) -> (egui::TextureHandle, f32) {
     let (w, h) = image.dimensions();
     let max_side = 2048u32;
     let scale = (max_side as f32 / w.max(h) as f32).min(1.0);
@@ -6564,9 +7763,18 @@ mod tests {
 
     #[test]
     fn assistant_suggests_a_protocol_from_the_file_name() {
-        assert_eq!(recommended_template("Perilipin_protein.tif"), Template::Protein);
-        assert_eq!(recommended_template("coloc_01.png"), Template::Colocalization);
-        assert_eq!(recommended_template("colok_02.png"), Template::Colocalization);
+        assert_eq!(
+            recommended_template("Perilipin_protein.tif"),
+            Template::Protein
+        );
+        assert_eq!(
+            recommended_template("coloc_01.png"),
+            Template::Colocalization
+        );
+        assert_eq!(
+            recommended_template("colok_02.png"),
+            Template::Colocalization
+        );
         assert_eq!(recommended_template("droplet_01.png"), Template::Droplets);
     }
 
@@ -6640,4 +7848,3 @@ fn stats_warning(text: &str) -> String {
         other => other.to_string(),
     }
 }
-

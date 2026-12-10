@@ -144,9 +144,7 @@ pub fn render(
                     crate::Channel::Green => (Some(1), pixel[1] as f32),
                     crate::Channel::Blue => (Some(2), pixel[2] as f32),
                 };
-                let lut = index
-                    .map(|index| settings[index].lut)
-                    .unwrap_or(Lut::Gray);
+                let lut = index.map(|index| settings[index].lut).unwrap_or(Lut::Gray);
                 let window = index
                     .map(|index| settings[index].windowed(value))
                     .unwrap_or((value / 255.0).clamp(0.0, 1.0));

@@ -52,8 +52,7 @@ impl LogisticModel {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("Modell konnte nicht gelesen werden: {error}"))?;
-        serde_json::from_str(&text)
-            .map_err(|error| format!("Modellformat ist ungültig: {error}"))
+        serde_json::from_str(&text).map_err(|error| format!("Modellformat ist ungültig: {error}"))
     }
 }
 
@@ -107,9 +106,8 @@ pub fn features(image: &RgbaImage, blob: &Blob) -> [f32; FEATURES] {
                     let px = x.round().clamp(0.0, width as f32 - 1.0) as u32;
                     let py = y.round().clamp(0.0, height as f32 - 1.0) as u32;
                     let pixel = image.get_pixel(px, py);
-                    let luminance = 0.299 * pixel[0] as f64
-                        + 0.587 * pixel[1] as f64
-                        + 0.114 * pixel[2] as f64;
+                    let luminance =
+                        0.299 * pixel[0] as f64 + 0.587 * pixel[1] as f64 + 0.114 * pixel[2] as f64;
                     if in_disk {
                         inside_sum += luminance;
                         inside_sq += luminance * luminance;
@@ -232,14 +230,13 @@ pub fn train(samples: &[Sample]) -> Result<TrainReport, String> {
             let prediction = sigmoid(z);
             let error = prediction - if sample.label { 1.0 } else { 0.0 };
             for i in 0..FEATURES {
-                gradient_weights[i] +=
-                    error * ((sample.features[i] as f64 - mean[i]) / scale[i]);
+                gradient_weights[i] += error * ((sample.features[i] as f64 - mean[i]) / scale[i]);
             }
             gradient_bias += error;
         }
         for i in 0..FEATURES {
-            weights[i] -= learning_rate
-                * (gradient_weights[i] / train.len() as f64 + l2 * weights[i]);
+            weights[i] -=
+                learning_rate * (gradient_weights[i] / train.len() as f64 + l2 * weights[i]);
         }
         bias -= learning_rate * gradient_bias / train.len() as f64;
     }
@@ -457,10 +454,8 @@ mod tests {
     #[test]
     fn model_round_trips_through_json() {
         let report = train(&separable_samples()).expect("training should succeed");
-        let path = std::env::temp_dir().join(format!(
-            "analizez-model-test-{}.json",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("analizez-model-test-{}.json", std::process::id()));
         report.model.save(&path).expect("save model");
         let loaded = LogisticModel::load(&path).expect("load model");
         let features = sample("a.png", true, 0).features;

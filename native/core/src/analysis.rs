@@ -561,7 +561,11 @@ fn analyze_inner(
         pieces.push(shape);
     }
 
-    let min_d = if params.min_d > 0.0 { params.min_d } else { 0.0 };
+    let min_d = if params.min_d > 0.0 {
+        params.min_d
+    } else {
+        0.0
+    };
     let max_d = if params.max_d.is_finite() && params.max_d > 0.0 {
         params.max_d
     } else {
@@ -1116,11 +1120,8 @@ fn crofton_perimeter_local(mask: &[u8], bw: usize, bh: usize) -> f32 {
             }
         }
     }
-    std::f32::consts::FRAC_PI_4
-        * (horizontal + vertical) as f32
-        + std::f32::consts::FRAC_PI_4
-            * (diagonal_a + diagonal_b) as f32
-            / std::f32::consts::SQRT_2
+    std::f32::consts::FRAC_PI_4 * (horizontal + vertical) as f32
+        + std::f32::consts::FRAC_PI_4 * (diagonal_a + diagonal_b) as f32 / std::f32::consts::SQRT_2
 }
 
 fn crofton_perimeter_global(labels: &[i32], w: usize, comp: &Component, id: i32) -> f32 {
@@ -1150,9 +1151,7 @@ fn crofton_perimeter_global(labels: &[i32], w: usize, comp: &Component, id: i32)
         }
     }
     std::f32::consts::FRAC_PI_4 * (horizontal + vertical) as f32
-        + std::f32::consts::FRAC_PI_4
-            * (diagonal_a + diagonal_b) as f32
-            / std::f32::consts::SQRT_2
+        + std::f32::consts::FRAC_PI_4 * (diagonal_a + diagonal_b) as f32 / std::f32::consts::SQRT_2
 }
 
 fn feret_measures(hull: &[(i32, i32)]) -> (f32, f32) {
@@ -1217,9 +1216,7 @@ fn convex_hull(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
 
     let mut lower: Vec<(i32, i32)> = Vec::new();
     for p in &sorted {
-        while lower.len() >= 2
-            && cross(&lower[lower.len() - 2], &lower[lower.len() - 1], p) <= 0
-        {
+        while lower.len() >= 2 && cross(&lower[lower.len() - 2], &lower[lower.len() - 1], p) <= 0 {
             lower.pop();
         }
         lower.push(*p);
@@ -1227,9 +1224,7 @@ fn convex_hull(points: &[(i32, i32)]) -> Vec<(i32, i32)> {
 
     let mut upper: Vec<(i32, i32)> = Vec::new();
     for p in sorted.iter().rev() {
-        while upper.len() >= 2
-            && cross(&upper[upper.len() - 2], &upper[upper.len() - 1], p) <= 0
-        {
+        while upper.len() >= 2 && cross(&upper[upper.len() - 2], &upper[upper.len() - 1], p) <= 0 {
             upper.pop();
         }
         upper.push(*p);
@@ -1488,7 +1483,11 @@ mod tests {
             ..Default::default()
         };
         let result = analyze(&img, &params).expect("analysis");
-        assert!(result.split_count >= 1, "split_count={}", result.split_count);
+        assert!(
+            result.split_count >= 1,
+            "split_count={}",
+            result.split_count
+        );
         assert!(result.blobs.len() >= 2);
         assert!(result.blobs.iter().any(|blob| blob.estimated));
     }
@@ -1518,10 +1517,13 @@ mod tests {
         .expect("red channel");
         assert_eq!(red.blobs.len(), 1);
 
-        let green = analyze(&img, &Params {
-            channel: Channel::Green,
-            ..Default::default()
-        });
+        let green = analyze(
+            &img,
+            &Params {
+                channel: Channel::Green,
+                ..Default::default()
+            },
+        );
         assert!(green.is_err());
     }
 
@@ -1555,8 +1557,16 @@ mod tests {
         let blob = &result.blobs[0];
         // A filled digital circle with r=20 has an area close to 1257 px².
         assert!((blob.d_eq - 40.0).abs() < 2.0, "d_eq={}", blob.d_eq);
-        assert!((blob.feret_max - 40.0).abs() < 3.0, "feret_max={}", blob.feret_max);
-        assert!((blob.feret_min - 40.0).abs() < 3.0, "feret_min={}", blob.feret_min);
+        assert!(
+            (blob.feret_max - 40.0).abs() < 3.0,
+            "feret_max={}",
+            blob.feret_max
+        );
+        assert!(
+            (blob.feret_min - 40.0).abs() < 3.0,
+            "feret_min={}",
+            blob.feret_min
+        );
         assert!((blob.aspect - 1.0).abs() < 0.2, "aspect={}", blob.aspect);
         let expected_perimeter = std::f32::consts::TAU * 20.0;
         assert!(
@@ -1596,7 +1606,11 @@ mod tests {
         .expect("analysis");
         assert_eq!(result.blobs.len(), 1);
         let blob = &result.blobs[0];
-        assert!((blob.mean_intensity - 12000.0).abs() < 60.0, "mean={}", blob.mean_intensity);
+        assert!(
+            (blob.mean_intensity - 12000.0).abs() < 60.0,
+            "mean={}",
+            blob.mean_intensity
+        );
         assert!((blob.max_intensity - 12000.0).abs() < 60.0);
         assert!(blob.integrated_intensity > 500_000.0);
     }
@@ -1640,7 +1654,11 @@ mod tests {
             },
         )
         .expect("analysis");
-        assert!(result.split_count >= 1, "split_count={}", result.split_count);
+        assert!(
+            result.split_count >= 1,
+            "split_count={}",
+            result.split_count
+        );
         assert!(result.blobs.len() >= 2);
         assert!(result.blobs.iter().any(|blob| blob.estimated));
         assert!(result.blobs.iter().all(|blob| blob.perimeter > 0.0));

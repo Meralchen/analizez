@@ -199,10 +199,7 @@ fn costes_thresholds(a: &[f32], b: &[f32]) -> (f32, f32) {
     sorted_b.sort_by(|x, y| x.total_cmp(y));
 
     let steps = 40usize;
-    let mut last_positive = (
-        percentile(&sorted_a, 0.995),
-        percentile(&sorted_b, 0.995),
-    );
+    let mut last_positive = (percentile(&sorted_a, 0.995), percentile(&sorted_b, 0.995));
     let mut positive_seen = false;
     let mut last_pair = last_positive;
     for step in 0..=steps {
@@ -292,7 +289,13 @@ fn infer_shape(n: usize) -> (usize, usize) {
 /// Permute whole `block × block` tiles of channel B. The block order is
 /// shuffled with a small deterministic PRNG; values inside a block stay
 /// together, as in the Costes test.
-fn shuffle_blocks(values: &[f32], width: usize, height: usize, block: usize, rng: &mut Rng) -> Vec<f32> {
+fn shuffle_blocks(
+    values: &[f32],
+    width: usize,
+    height: usize,
+    block: usize,
+    rng: &mut Rng,
+) -> Vec<f32> {
     let width = width.max(1);
     let height = height.max(1);
     let block = block.max(1);
@@ -419,7 +422,13 @@ pub fn per_object(
     out
 }
 
-fn push_component(index: usize, mask: &[u8], labels: &mut [u32], stack: &mut Vec<usize>, label: u32) {
+fn push_component(
+    index: usize,
+    mask: &[u8],
+    labels: &mut [u32],
+    stack: &mut Vec<usize>,
+    label: u32,
+) {
     if mask[index] != 0 && labels[index] == 0 {
         labels[index] = label;
         stack.push(index);
@@ -512,7 +521,11 @@ mod tests {
         assert!((result.manders_m1 - 1.0).abs() < 1e-5);
         assert!((result.manders_m2 - 1.0).abs() < 1e-5);
         assert!((result.overlap - 1.0).abs() < 1e-5);
-        assert!((result.costes_p - 1.0 / 21.0).abs() < 1e-6, "p={}", result.costes_p);
+        assert!(
+            (result.costes_p - 1.0 / 21.0).abs() < 1e-6,
+            "p={}",
+            result.costes_p
+        );
     }
 
     #[test]
@@ -543,9 +556,21 @@ mod tests {
             ..Default::default()
         };
         let result = colocalization(&a, &b, &options);
-        assert!((result.manders_m1 - 0.5).abs() < 1e-6, "m1={}", result.manders_m1);
-        assert!((result.manders_m2 - 1.0).abs() < 1e-6, "m2={}", result.manders_m2);
-        assert!((result.overlap - 1.0).abs() < 1e-6, "overlap={}", result.overlap);
+        assert!(
+            (result.manders_m1 - 0.5).abs() < 1e-6,
+            "m1={}",
+            result.manders_m1
+        );
+        assert!(
+            (result.manders_m2 - 1.0).abs() < 1e-6,
+            "m2={}",
+            result.manders_m2
+        );
+        assert!(
+            (result.overlap - 1.0).abs() < 1e-6,
+            "overlap={}",
+            result.overlap
+        );
         assert!(result.overlap >= 0.0 && result.overlap <= 1.0);
     }
 

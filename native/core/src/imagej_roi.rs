@@ -26,7 +26,12 @@ pub fn imagej_roi_zip(width: u32, height: u32, rois: &[Roi], image_name: &str) -
             area
         );
         while !used.insert(name.clone()) {
-            name = format!("{}-{kind}-{:03}-{}px2.roi", safe_name(image_name), index + 1, area);
+            name = format!(
+                "{}-{kind}-{:03}-{}px2.roi",
+                safe_name(image_name),
+                index + 1,
+                area
+            );
         }
         zip.add(&name, &encode_roi(roi, width, height));
     }
@@ -42,7 +47,13 @@ fn safe_name(name: &str) -> String {
         .and_then(|stem| stem.to_str())
         .unwrap_or("image");
     stem.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(60)
         .collect()
 }
@@ -115,13 +126,13 @@ impl ZipWriter {
         self.data.extend_from_slice(&crc.to_le_bytes());
         self.data.extend_from_slice(&size.to_le_bytes());
         self.data.extend_from_slice(&size.to_le_bytes());
-        self.data.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        self.data
+            .extend_from_slice(&(name.len() as u16).to_le_bytes());
         self.data.extend_from_slice(&0u16.to_le_bytes());
         self.data.extend_from_slice(name.as_bytes());
         self.data.extend_from_slice(payload);
         self.offset = self.data.len() as u32;
-        self.entries
-            .push((name.to_string(), crc, size, start));
+        self.entries.push((name.to_string(), crc, size, start));
     }
 
     fn finish(mut self) -> Vec<u8> {
@@ -138,7 +149,8 @@ impl ZipWriter {
             self.data.extend_from_slice(&crc.to_le_bytes());
             self.data.extend_from_slice(&size.to_le_bytes());
             self.data.extend_from_slice(&size.to_le_bytes());
-            self.data.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            self.data
+                .extend_from_slice(&(name.len() as u16).to_le_bytes());
             self.data.extend_from_slice(&0u16.to_le_bytes());
             self.data.extend_from_slice(&0u16.to_le_bytes());
             self.data.extend_from_slice(&0u16.to_le_bytes());

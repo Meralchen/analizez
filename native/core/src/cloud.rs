@@ -232,11 +232,7 @@ fn density_map(blobs: &[Blob], width: u32, height: u32) -> Density {
         *value = (*value / max).min(1.0);
     }
 
-    Density {
-        gw,
-        gh,
-        data: grid,
-    }
+    Density { gw, gh, data: grid }
 }
 
 pub fn uniformity(blobs: &[Blob], width: u32, height: u32) -> f32 {

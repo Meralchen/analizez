@@ -15,9 +15,9 @@ mod export;
 mod help;
 mod image_view;
 mod import;
+mod project;
 mod protocol;
 mod report;
-mod project;
 mod series;
 mod update;
 mod xlsx;
@@ -46,11 +46,15 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1360.0, 900.0])
+        .with_min_inner_size([1040.0, 720.0])
+        .with_title(format!("analizez Alpha v{}", app::alpha()));
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1280.0, 860.0])
-            .with_min_inner_size([980.0, 700.0])
-            .with_title(format!("analizez Alpha v{}", app::alpha())),
+        viewport,
         ..Default::default()
     };
 

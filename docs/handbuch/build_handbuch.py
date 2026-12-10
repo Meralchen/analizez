@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the German analizez v0.p handbook (at most ten pages).
+"""Build the German analizez v0.q handbook.
 
 Run from the repository root after the new screenshots exist:
     /tmp/hbvenv/bin/python docs/handbuch/build_handbuch.py
@@ -125,8 +125,16 @@ def header_footer(canvas, doc):
     canvas.rect(0, A4[1] - 9, A4[0], 9, stroke=0, fill=1)
     canvas.setFont("Helvetica", 7)
     canvas.setFillColor(MUTED)
-    canvas.drawString(42, 24, "analizez · Handbuch für die Auswertung · Alpha v0.p")
+    canvas.drawString(42, 24, "analizez · Handbuch für die Auswertung · Alpha v0.q")
     canvas.drawRightString(A4[0] - 42, 24, f"Seite {doc.page}")
+    canvas.drawImage(
+        str(IMG / "logo-on-light.png"),
+        A4[0] - 76,
+        18,
+        width=9,
+        height=9,
+        mask="auto",
+    )
     canvas.setStrokeColor(LINE)
     canvas.setLineWidth(0.5)
     canvas.line(42, 34, A4[0] - 42, 34)
@@ -141,7 +149,7 @@ def build():
         rightMargin=42,
         topMargin=56,
         bottomMargin=42,
-        title="analizez – Handbuch für die Auswertung (Alpha v0.p)",
+        title="analizez – Handbuch für die Auswertung (Alpha v0.q)",
         author="analizez",
         subject="Arbeitsablauf für die Mikroskop-Auswertung",
     )
@@ -151,7 +159,9 @@ def build():
 
     # Page 1: cover, quick start, what is new.
     story += [
-        p("analizez · ALPHA v0.p", ParagraphStyle("brand", parent=small, textColor=ACCENT, fontSize=8.2, leading=10)),
+        picture("logo-on-light.png", 2.8),
+        Spacer(1, 2),
+        p("analizez · ALPHA v0.q", ParagraphStyle("brand", parent=small, textColor=ACCENT, fontSize=8.2, leading=10)),
         p("Handbuch für die<br/>Auswertung", h1),
         p("Von der Mikroskopaufnahme bis zur Zahl", ParagraphStyle("lead", parent=body, fontSize=12.2, leading=14.5, textColor=GREEN)),
         Spacer(1, 5),
@@ -184,13 +194,14 @@ def build():
         Spacer(1, 5),
         p("Neu in dieser Runde", h3),
         p(
-            "Erweiterte Kolokalisation mit Costes-p, Streudiagramm, 2D-Histogramm und Pearson pro "
-            "Objekt. Linienprofil in µm. Fünf Schwellenverfahren mit Vergleich und Warnung bei "
-            "ungleichmäßigem Hintergrund. Flat-Field und Shading. Objekttabelle mit Nachbarschaft, "
-            "Filtern und Excel. ROI-Namen, ROI-Sätze und Übertragung. Zeitreihen-Tracking. "
-            "Z-Orthogonalansicht. Statistik mit Konfidenzintervall, Effektgröße und Violin. "
-            "Projektdatei und vollständiger Bericht. Abbildung als PDF oder SVG mit Maßstabsbalken. "
-            "Fiji-Abgleich mit sichtbarer Abweichung. Hilfe mit Suche, Tastenkürzel und letzter Sitzung.",
+            "Neue dichte Arbeitsfläche im Stil eines Mikroskop-Programms: Menüleiste, schmale "
+            "linke Panels, Bildfläche mit Reitern, Messpanel rechts und Histogramm unten. Helles "
+            "und dunkles Design, eine Akzentfarbe. Neues Zeichen in Fenster, Assistent, Handbuch, "
+            "Webseite und als Windows-Symbol. Die Prüfliste trennt sichere, bestätigte, "
+            "aussortierte und offene Objekte; nur sichere und bestätigte zählen. Der PDF-Bericht "
+            "nennt diese Zahlen getrennt. Dazu die bewährten Werkzeuge: Kolokalisation, "
+            "Schwellenvergleich, Linienprofil, Zeitreihe, Z-Stapel, Statistik, Projektdatei, "
+            "Excel, Abbildung und Hilfe in Deutsch und Englisch.",
             compact,
         ),
         p("Der rote Faden", h3),
@@ -376,6 +387,16 @@ def build():
             "die Summe: Anzahl, Fläche und mittlerer Durchmesser. Ein Klick auf eine Zeile springt "
             "zum Objekt im Bild. Die Ansicht zeigt höchstens 2000 Zeilen; bei sehr vielen Objekten "
             "grenzen Sie mit dem Filter ein. Der Export ist immer vollständig.",
+            compact,
+        ),
+        p("Prüfliste für unsichere Objekte", h3),
+        p(
+            "Nicht jedes erkannte Objekt ist sicher. Geteilte Objekte, Objekte am Bildrand, "
+            "Kandidaten nahe einer Größen- oder Formgrenze und schwache Kontraste kommen in die "
+            "Prüfliste. „Überprüfen“ zeigt einen vergrößerten Ausschnitt mit gelbem Ring und den "
+            "Grund. „Objekt“ bestätigt, „Kein Objekt“ sortiert aus. Offene Kandidaten zählen "
+            "nicht. Die endgültige Zahl ist sicher plus bestätigt; der Bericht nennt sicher, "
+            "bestätigt, aussortiert und offen getrennt.",
             compact,
         ),
         p("CSV und Excel", h3),

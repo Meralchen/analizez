@@ -116,13 +116,17 @@ pub fn analyze_folder(
                     }
                     Err(error) => result.failed.push(format!(
                         "{}: {error}",
-                        file.file_name().and_then(|name| name.to_str()).unwrap_or("?")
+                        file.file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("?")
                     )),
                 }
             }
             Err(error) => result.failed.push(format!(
                 "{}: {error}",
-                file.file_name().and_then(|name| name.to_str()).unwrap_or("?")
+                file.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("?")
             )),
         }
     }
@@ -182,7 +186,11 @@ mod tests {
             .iter()
             .find(|track| track.points.len() == 3)
             .expect("track");
-        assert!(track.displacement > 6.0, "displacement={}", track.displacement);
+        assert!(
+            track.displacement > 6.0,
+            "displacement={}",
+            track.displacement
+        );
         assert!(track.speed_um_per_s > 0.0);
         let _ = std::fs::remove_dir_all(&folder);
     }

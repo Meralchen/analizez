@@ -177,8 +177,12 @@ mod tests {
         let hits = filter("costes");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title_de, "Kolokalisation");
-        assert!(filter("F1").iter().any(|topic| topic.title_de == "Tastenkürzel"));
-        assert!(filter("z-stapel").iter().any(|topic| topic.title_de == "Z-Stapel"));
+        assert!(filter("F1")
+            .iter()
+            .any(|topic| topic.title_de == "Tastenkürzel"));
+        assert!(filter("z-stapel")
+            .iter()
+            .any(|topic| topic.title_de == "Z-Stapel"));
     }
 
     #[test]

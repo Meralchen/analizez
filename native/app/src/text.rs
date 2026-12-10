@@ -8,10 +8,13 @@ use std::sync::atomic::{AtomicU8, Ordering};
 static UI_LANG: AtomicU8 = AtomicU8::new(0);
 
 pub fn set_lang(lang: Lang) {
-    UI_LANG.store(match lang {
-        Lang::De => 0,
-        Lang::En => 1,
-    }, Ordering::Relaxed);
+    UI_LANG.store(
+        match lang {
+            Lang::De => 0,
+            Lang::En => 1,
+        },
+        Ordering::Relaxed,
+    );
 }
 
 pub fn lang() -> Lang {
@@ -76,18 +79,36 @@ pub fn error(text: &str) -> String {
     for (de, en) in [
         ("Ordner nicht lesbar: ", "Folder cannot be read: "),
         ("Bild nicht lesbar: ", "Image cannot be read: "),
-        ("Bild konnte nicht gelesen werden: ", "Image could not be read: "),
-        ("Ebene konnte nicht gelesen werden: ", "Plane could not be read: "),
+        (
+            "Bild konnte nicht gelesen werden: ",
+            "Image could not be read: ",
+        ),
+        (
+            "Ebene konnte nicht gelesen werden: ",
+            "Plane could not be read: ",
+        ),
         ("CSV schreiben fehlgeschlagen: ", "Writing CSV failed: "),
-        ("Maske speichern fehlgeschlagen: ", "Mask could not be saved: "),
-        ("ROI-ZIP speichern fehlgeschlagen: ", "ROI ZIP could not be saved: "),
+        (
+            "Maske speichern fehlgeschlagen: ",
+            "Mask could not be saved: ",
+        ),
+        (
+            "ROI-ZIP speichern fehlgeschlagen: ",
+            "ROI ZIP could not be saved: ",
+        ),
         ("PDF schreiben fehlgeschlagen: ", "Writing PDF failed: "),
-        ("Boxplot speichern fehlgeschlagen: ", "Saving the box plot failed: "),
+        (
+            "Boxplot speichern fehlgeschlagen: ",
+            "Saving the box plot failed: ",
+        ),
         ("Speichern fehlgeschlagen: ", "Saving failed: "),
         ("Lesen fehlgeschlagen: ", "Reading failed: "),
         ("JSON-Fehler: ", "JSON error: "),
         ("JPEG für PDF fehlgeschlagen: ", "JPEG for PDF failed: "),
-        ("Boxplot für PDF fehlgeschlagen: ", "Box plot for PDF failed: "),
+        (
+            "Boxplot für PDF fehlgeschlagen: ",
+            "Box plot for PDF failed: ",
+        ),
         ("Protokoll ungültig: ", "Invalid protocol: "),
         ("GitHub antwortet mit Fehler ", "GitHub returned error "),
         ("Protokoll ", "Protocol "),

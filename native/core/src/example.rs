@@ -28,10 +28,9 @@ pub struct Example {
 }
 
 pub fn truth() -> (f32, Vec<ExampleTruth>) {
-    let parsed: TruthFile = serde_json::from_str(include_str!(
-        "../../../examples/beispiel/wahrheit.json"
-    ))
-    .expect("wahrheit.json must be valid");
+    let parsed: TruthFile =
+        serde_json::from_str(include_str!("../../../examples/beispiel/wahrheit.json"))
+            .expect("wahrheit.json must be valid");
     (parsed.scale_um_per_px, parsed.images)
 }
 
@@ -99,8 +98,8 @@ mod tests {
                     index + 1
                 );
             }
-            let mean_um = measured.iter().sum::<f32>() / measured.len() as f32
-                * example.scale_um_per_px;
+            let mean_um =
+                measured.iter().sum::<f32>() / measured.len() as f32 * example.scale_um_per_px;
             assert!(
                 (mean_um - example.truth.mean_diameter_um).abs() <= 0.5,
                 "{}: mean {mean_um:.2} µm, expected {:.2} µm",

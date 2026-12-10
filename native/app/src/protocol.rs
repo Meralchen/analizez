@@ -143,8 +143,8 @@ impl Protocol {
     pub fn load_checked(path: &Path) -> Result<LoadedProtocol, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("Lesen fehlgeschlagen: {error}"))?;
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("Protokoll ungültig: {error}"))?;
+        let value: Value =
+            serde_json::from_str(&text).map_err(|error| format!("Protokoll ungültig: {error}"))?;
         if value.get("format").and_then(Value::as_str) != Some(FORMAT) {
             return Err("Das ist kein analizez-Protokoll.".to_string());
         }

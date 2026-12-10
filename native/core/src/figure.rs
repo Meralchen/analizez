@@ -5,9 +5,9 @@
 //! crate and the standard library are used.
 
 use crate::Blob;
-use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat, RgbaImage};
 #[cfg(test)]
 use image::Rgba;
+use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Write};
 use std::path::Path;
@@ -65,9 +65,10 @@ fn bar_label(bar: f32, unit: &str) -> String {
 
 fn bar_values(width: u32, opts: &FigureOptions) -> (f32, &'static str) {
     match opts.scale_um_per_px {
-        Some(um) if um.is_finite() && um > 0.0 => {
-            (scale_bar_um(um, width).unwrap_or(um * width as f32 * 0.2), "µm")
-        }
+        Some(um) if um.is_finite() && um > 0.0 => (
+            scale_bar_um(um, width).unwrap_or(um * width as f32 * 0.2),
+            "µm",
+        ),
         _ => (scale_bar_um(1.0, width).unwrap_or(width as f32 * 0.2), "px"),
     }
 }
@@ -83,8 +84,7 @@ fn circle_polygon(cx: f64, cy: f64, radius: f64, segments: usize) -> Vec<(f64, f
 }
 
 fn base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {
         let b0 = chunk[0] as usize;
@@ -230,9 +230,7 @@ fn pdf_text(text: &str) -> Vec<u8> {
 }
 
 fn push_text(content: &mut Vec<u8>, x: f64, y: f64, size: f64, text: &str) {
-    content.extend_from_slice(
-        format!("BT /F1 {size} Tf 1 0 0 1 {x:.2} {y:.2} Tm (").as_bytes(),
-    );
+    content.extend_from_slice(format!("BT /F1 {size} Tf 1 0 0 1 {x:.2} {y:.2} Tm (").as_bytes());
     content.extend_from_slice(&pdf_text(text));
     content.extend_from_slice(b") Tj ET\n");
 }
@@ -279,8 +277,7 @@ pub fn pdf(
     let mut content = Vec::new();
     content.extend_from_slice(b"q\n");
     content.extend_from_slice(
-        format!("{draw_w:.2} 0 0 {draw_h:.2} {img_x:.2} {img_y:.2} cm\n/Im0 Do\nQ\n")
-            .as_bytes(),
+        format!("{draw_w:.2} 0 0 {draw_h:.2} {img_x:.2} {img_y:.2} cm\n/Im0 Do\nQ\n").as_bytes(),
     );
     push_text(&mut content, margin, 560.0, 18.0, &opts.title);
 
@@ -302,7 +299,13 @@ pub fn pdf(
         let radius = (blob.d_eq as f64 * 0.5 * (sx + sy) * 0.5).max(1.0);
         push_circle(&mut content, &circle_polygon(cx, cy, radius, 28));
         if opts.label_objects {
-            push_text(&mut content, cx + radius + 1.5, cy - 2.0, 6.0, &blob.id.to_string());
+            push_text(
+                &mut content,
+                cx + radius + 1.5,
+                cy - 2.0,
+                6.0,
+                &blob.id.to_string(),
+            );
         }
     }
 
@@ -326,8 +329,13 @@ pub fn pdf(
     );
     content.extend_from_slice(b"0 0 0 RG 4 w\n");
     content.extend_from_slice(
-        format!("{bar_x:.2} {:.2} m {:.2} {:.2} l S\n", bar_y + 8.0, bar_x + bar_px, bar_y + 8.0)
-            .as_bytes(),
+        format!(
+            "{bar_x:.2} {:.2} m {:.2} {:.2} l S\n",
+            bar_y + 8.0,
+            bar_x + bar_px,
+            bar_y + 8.0
+        )
+        .as_bytes(),
     );
     push_text(
         &mut content,
@@ -421,10 +429,7 @@ mod tests {
     }
 
     fn path(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "analizez-figure-{}-{name}",
-            std::process::id()
-        ))
+        std::env::temp_dir().join(format!("analizez-figure-{}-{name}", std::process::id()))
     }
 
     #[test]
@@ -496,7 +501,9 @@ mod tests {
         pdf(&file, &image, &[blob(10.0, 80.0, 60.0)], &options).expect("pdf");
         let bytes = std::fs::read(&file).expect("read pdf");
         assert!(bytes.starts_with(b"%PDF"));
-        assert!(String::from_utf8_lossy(&bytes).trim_end().ends_with("%%EOF"));
+        assert!(String::from_utf8_lossy(&bytes)
+            .trim_end()
+            .ends_with("%%EOF"));
         assert!(bytes.len() > 1000);
         assert!(String::from_utf8_lossy(&bytes).contains("/Subtype /Image"));
         assert!(String::from_utf8_lossy(&bytes).contains("/Count 1"));

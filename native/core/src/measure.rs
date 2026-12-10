@@ -23,12 +23,7 @@ pub struct ImageStats {
     pub histogram_max: f32,
 }
 
-pub fn image_stats(
-    blobs: &[Blob],
-    width: u32,
-    height: u32,
-    um_per_px: Option<f32>,
-) -> ImageStats {
+pub fn image_stats(blobs: &[Blob], width: u32, height: u32, um_per_px: Option<f32>) -> ImageStats {
     let mut stats = ImageStats::default();
     stats.count = blobs.len();
     if blobs.is_empty() {
@@ -204,12 +199,7 @@ pub struct ColocStats {
 
 /// Pearson and Manders coefficients for two aligned channels.
 /// Manders uses the given intensity thresholds.
-pub fn colocalization(
-    a: &[f32],
-    b: &[f32],
-    threshold_a: f32,
-    threshold_b: f32,
-) -> ColocStats {
+pub fn colocalization(a: &[f32], b: &[f32], threshold_a: f32, threshold_b: f32) -> ColocStats {
     if a.len() != b.len() || a.is_empty() {
         return ColocStats::default();
     }
@@ -300,12 +290,7 @@ pub struct RipleyPoint {
 }
 
 /// Estimate Ripley's K on the bounding rectangle (no edge correction).
-pub fn ripley_k(
-    blobs: &[Blob],
-    width: u32,
-    height: u32,
-    radii: &[f32],
-) -> Vec<RipleyPoint> {
+pub fn ripley_k(blobs: &[Blob], width: u32, height: u32, radii: &[f32]) -> Vec<RipleyPoint> {
     let n = blobs.len();
     if n < 2 || width == 0 || height == 0 {
         return Vec::new();
@@ -372,7 +357,9 @@ mod tests {
 
     #[test]
     fn image_stats_are_correct() {
-        let blobs: Vec<Blob> = (1..=5).map(|i| blob(i, 10.0, 10.0, i as f32 * 2.0)).collect();
+        let blobs: Vec<Blob> = (1..=5)
+            .map(|i| blob(i, 10.0, 10.0, i as f32 * 2.0))
+            .collect();
         let stats = image_stats(&blobs, 1000, 1000, Some(0.5));
         assert_eq!(stats.count, 5);
         assert!((stats.median_d - 6.0).abs() < 1e-4);
@@ -420,7 +407,11 @@ mod tests {
     #[test]
     fn overlap_is_a_fraction_and_never_above_one() {
         let stats = colocalization(&[1.0, 1.0], &[1.0, 0.0], 0.0, 0.0);
-        assert!((stats.overlap - 1.0).abs() < 1e-6, "overlap={}", stats.overlap);
+        assert!(
+            (stats.overlap - 1.0).abs() < 1e-6,
+            "overlap={}",
+            stats.overlap
+        );
         let stats = colocalization(&[5.0, 1.0], &[1.0, 5.0], 0.0, 0.0);
         assert!((0.0..=1.0).contains(&stats.overlap));
     }

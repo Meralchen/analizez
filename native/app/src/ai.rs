@@ -33,7 +33,11 @@ impl AiPanel {
             crate::text::t("Noch keine Markierungen. Klicke im Bild auf einen Kandidaten.")
                 .to_string()
         } else {
-            tf!("{} Markierungen geladen.", "{} labels loaded.", samples.len())
+            tf!(
+                "{} Markierungen geladen.",
+                "{} labels loaded.",
+                samples.len()
+            )
         };
 
         Self {
@@ -108,7 +112,9 @@ impl AiPanel {
                 self.label(kind, image_name, image, blob);
             }
         } else {
-            ui.label(crate::text::t("Klicke im Bild auf ein Kügelchen, um es zu bewerten."));
+            ui.label(crate::text::t(
+                "Klicke im Bild auf ein Kügelchen, um es zu bewerten.",
+            ));
         }
 
         ui.add_space(8.0);
@@ -135,7 +141,10 @@ impl AiPanel {
             .len();
         let can_train = positives >= 6 && negatives >= 6 && image_count >= 2;
         if ui
-            .add_enabled(can_train, egui::Button::new(crate::text::t("Modell trainieren")))
+            .add_enabled(
+                can_train,
+                egui::Button::new(crate::text::t("Modell trainieren")),
+            )
             .clicked()
         {
             self.train();
@@ -186,7 +195,10 @@ impl AiPanel {
         }
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(has_model, egui::Button::new(crate::text::t("Modell speichern")))
+                .add_enabled(
+                    has_model,
+                    egui::Button::new(crate::text::t("Modell speichern")),
+                )
                 .clicked()
             {
                 self.save_model();
@@ -293,7 +305,8 @@ impl AiPanel {
         };
 
         let mut lines = vec![if lang == Lang::En {
-            "Image;Class;Label;Area;Diameter;Roundness;Solidity;Edge;Mean;Spread;Ring contrast".to_string()
+            "Image;Class;Label;Area;Diameter;Roundness;Solidity;Edge;Mean;Spread;Ring contrast"
+                .to_string()
         } else {
             "Bild;Klasse;Label;Flaeche;Durchmesser;Rundheit;Soliditaet;Rand;Mittelwert;Streuung;Ringkontrast".to_string()
         }];
@@ -320,15 +333,10 @@ impl AiPanel {
 
         let text = format!("\u{feff}{}", lines.join("\r\n"));
         match std::fs::write(&path, text) {
-            Ok(()) => self.status = tf!(
-                "CSV gespeichert: {}",
-                "CSV saved: {}",
-                path.display()
-            ),
-            Err(error) => self.status = tf!(
-                "CSV nicht gespeichert: {error}",
-                "CSV not saved: {error}"
-            ),
+            Ok(()) => self.status = tf!("CSV gespeichert: {}", "CSV saved: {}", path.display()),
+            Err(error) => {
+                self.status = tf!("CSV nicht gespeichert: {error}", "CSV not saved: {error}")
+            }
         }
     }
 
@@ -355,10 +363,9 @@ impl AiPanel {
                 )
                 .to_string();
             }
-            Err(error) => self.status = tf!(
-                "Modell nicht geladen: {error}",
-                "Model not loaded: {error}"
-            ),
+            Err(error) => {
+                self.status = tf!("Modell nicht geladen: {error}", "Model not loaded: {error}")
+            }
         }
     }
 

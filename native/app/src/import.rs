@@ -48,10 +48,7 @@ mod tests {
         let buffer = image::ImageBuffer::from_fn(32, 24, |x, y| {
             image::Luma([if x == 10 && y == 10 { 12000u16 } else { 200u16 }])
         });
-        let path = std::env::temp_dir().join(format!(
-            "analizez-16bit-{}.tif",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("analizez-16bit-{}.tif", std::process::id()));
         image::DynamicImage::ImageLuma16(buffer)
             .save(&path)
             .expect("save tiff");
@@ -106,8 +103,16 @@ fn load_tiff(path: &Path, page: usize) -> Result<Loaded, String> {
                     break;
                 }
                 let red = buffer[base] as f32;
-                let green = if samples >= 2 { buffer[base + 1] as f32 } else { red };
-                let blue = if samples >= 3 { buffer[base + 2] as f32 } else { red };
+                let green = if samples >= 2 {
+                    buffer[base + 1] as f32
+                } else {
+                    red
+                };
+                let blue = if samples >= 3 {
+                    buffer[base + 2] as f32
+                } else {
+                    red
+                };
                 let luma = (0.299f32 * red + 0.587f32 * green + 0.114f32 * blue)
                     .round()
                     .clamp(0.0, 255.0) as u8;
@@ -126,8 +131,16 @@ fn load_tiff(path: &Path, page: usize) -> Result<Loaded, String> {
                     break;
                 }
                 let red = buffer[base] as f32;
-                let green = if samples >= 2 { buffer[base + 1] as f32 } else { red };
-                let blue = if samples >= 3 { buffer[base + 2] as f32 } else { red };
+                let green = if samples >= 2 {
+                    buffer[base + 1] as f32
+                } else {
+                    red
+                };
+                let blue = if samples >= 3 {
+                    buffer[base + 2] as f32
+                } else {
+                    red
+                };
                 let luma = (0.299f32 * red + 0.587f32 * green + 0.114f32 * blue)
                     .round()
                     .clamp(0.0, 65535.0) as u16;

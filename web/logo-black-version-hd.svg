@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+  <defs>
+    <mask id="logo-cutout" maskUnits="userSpaceOnUse">
+      <rect width="512" height="512" fill="black" />
+      <circle cx="205.0" cy="250.0" r="186.44" fill="white" />
+      <rect x="330.44" y="63.56" width="61.0" height="306.8" fill="white" />
+      <circle cx="205.0" cy="250.0" r="127.44" fill="black" />
+      <line x1="205.0" y1="250.0" x2="381.89" y2="426.89" stroke="black" stroke-width="62.54" stroke-linecap="round" />
+      <circle cx="205.0" cy="250.0" r="98.53" fill="white" />
+      <line x1="205.0" y1="250.0" x2="381.89" y2="426.89" stroke="white" stroke-width="34.22" stroke-linecap="round" />
+      <circle cx="205.0" cy="250.0" r="69.62" fill="black" />
+    </mask>
+  </defs>
+  <rect width="512" height="512" fill="#ffffff" mask="url(#logo-cutout)" />
+  <circle cx="472.86" cy="397.03" r="40.71" fill="#14b885" />
+</svg>

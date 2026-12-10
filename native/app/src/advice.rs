@@ -60,9 +60,7 @@ pub fn text(problem: Problem, lang: Lang) -> &'static str {
 /// True when a protocol scale and the image scale differ by more than 5 %.
 pub fn scale_mismatch(protocol: Option<f32>, image: Option<f32>) -> bool {
     match (protocol, image) {
-        (Some(a), Some(b)) if a > 0.0 && b > 0.0 => {
-            ((a - b).abs() / b.max(a)) > 0.05
-        }
+        (Some(a), Some(b)) if a > 0.0 && b > 0.0 => ((a - b).abs() / b.max(a)) > 0.05,
         _ => false,
     }
 }
@@ -95,7 +93,9 @@ mod tests {
             assert!(!text.is_empty());
             assert!(text.ends_with('.'), "{problem:?}: {text}");
             assert!(
-                text.contains("Check") || text.contains("Enter") || text.contains("Analyse")
+                text.contains("Check")
+                    || text.contains("Enter")
+                    || text.contains("Analyse")
                     || text.contains("set"),
                 "{problem:?} has no action: {text}"
             );

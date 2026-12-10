@@ -55,8 +55,7 @@ pub fn qc(image: &RgbaImage, blobs: &[Blob], scale_present: bool) -> Qc {
     let mut dark = 0usize;
     for index in 0..w * h {
         let p = index * 4;
-        let value =
-            0.299 * raw[p] as f32 + 0.587 * raw[p + 1] as f32 + 0.114 * raw[p + 2] as f32;
+        let value = 0.299 * raw[p] as f32 + 0.587 * raw[p + 1] as f32 + 0.114 * raw[p + 2] as f32;
         luma.push(value);
         sum += value as f64;
         if value >= 250.0 {
@@ -151,7 +150,10 @@ mod tests {
             sharp_qc.focus,
             blurred_qc.focus
         );
-        assert!(blurred_qc.flags.iter().any(|flag| flag.contains("unscharf")));
+        assert!(blurred_qc
+            .flags
+            .iter()
+            .any(|flag| flag.contains("unscharf")));
     }
 
     #[test]
@@ -159,7 +161,10 @@ mod tests {
         let image = RgbaImage::from_pixel(40, 40, Rgba([255, 255, 255, 255]));
         let report = qc(&image, &[], true);
         assert!(report.saturated_percent > 90.0);
-        assert!(report.flags.iter().any(|flag| flag.contains("Überbelichtet")));
+        assert!(report
+            .flags
+            .iter()
+            .any(|flag| flag.contains("Überbelichtet")));
         assert_eq!(report.grade, 2);
     }
 

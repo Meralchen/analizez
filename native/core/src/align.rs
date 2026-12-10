@@ -3,7 +3,13 @@
 use image::{Rgba, RgbaImage};
 
 /// Return `(dx, dy, score)` so that `b(x + dx, y + dy)` matches `a(x, y)`.
-pub fn best_shift(a: &[f32], b: &[f32], width: u32, height: u32, max_shift: i32) -> (i32, i32, f32) {
+pub fn best_shift(
+    a: &[f32],
+    b: &[f32],
+    width: u32,
+    height: u32,
+    max_shift: i32,
+) -> (i32, i32, f32) {
     let w = width as i32;
     let h = height as i32;
     if w < 2 || h < 2 || a.len() != b.len() || a.len() != (w * h) as usize {

@@ -77,7 +77,11 @@ impl UpdateChecker {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, current: &str) {
         ui.separator();
-        ui.label(egui::RichText::new(crate::text::t("APP")).size(10.0).strong());
+        ui.label(
+            egui::RichText::new(crate::text::t("APP"))
+                .size(10.0)
+                .strong(),
+        );
         ui.label(tf!("Alpha v{} · nativ", "Alpha v{} · native", current));
         let checking = self.rx.is_some();
         if ui
@@ -95,7 +99,11 @@ impl UpdateChecker {
         }
         match &self.state {
             UpdateState::Idle => {
-                ui.label(egui::RichText::new(crate::text::t("Noch nicht geprüft.")).small().weak());
+                ui.label(
+                    egui::RichText::new(crate::text::t("Noch nicht geprüft."))
+                        .small()
+                        .weak(),
+                );
             }
             UpdateState::Checking => {
                 ui.label(crate::text::t("Suche nach Update …"));
