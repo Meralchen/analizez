@@ -114,6 +114,17 @@ Die App hat einen Knopf **Nach Update suchen**. Er liest das neueste
 Alpha-Release und öffnet die Release-Seite. Ein automatisches Ersetzen der EXE
 ist in dieser Alpha noch nicht eingebaut.
 
+### Geprüfte Dateien in Alpha v0.j
+
+| Datei | Größe | SHA256 |
+| --- | ---: | --- |
+| `analizez-windows-x86_64.exe` | 10.400.768 Byte | `1c5a8ced747790e7571721c3949da03145ae0e952849cb78260b8bbfba8f4a3d` |
+| `analizez-windows-x86_64-console.exe` | 10.401.280 Byte | `4bef8bd08977708cb584de3f6d4102b36a27e72012bb4ff07429aba1a4046c0b` |
+| `analizez-handbuch.pdf` | 1.628.985 Byte | `caba855ade1b7fcf2610b425b6383034d1fc3f2f2d04a458b20efc0cbfa58574` |
+
+Die Werte stammen aus den Release-Assets. Die Windows-Dateien wurden in dieser
+Linux-Umgebung nicht gestartet.
+
 ### Browser und Android
 
 Die Web-App liegt unter **https://meralchen.github.io/analizez/**.
