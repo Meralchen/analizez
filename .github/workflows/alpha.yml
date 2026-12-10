@@ -1,8 +1,6 @@
 name: Alpha Release
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -16,8 +14,6 @@ concurrency:
 jobs:
   windows:
     name: Alpha für Windows bauen
-    # A version commit from this workflow must not start another build.
-    if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Alpha v') }}
     runs-on: windows-latest
 
     steps:
@@ -34,28 +30,27 @@ jobs:
       - name: Quellstand übernehmen
         shell: bash
         run: |
+          set -euo pipefail
           if [ ! -f native-update.marker ]; then
             echo "Kein Quellpaket vorhanden."
-            exit 0
+            exit 1
           fi
-          curl -fsSL https://files.catbox.moe/npo7jr.xz -o analizez-src.tar.xz
+          curl -fsSL https://files.catbox.moe/0ekd9u.xz -o analizez-src.tar.xz
           python - <<'PY'
           import hashlib
           import io
           import pathlib
-          import subprocess
           import tarfile
 
           payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
-          expected = "7075f8dab635fd1ddc12e98d60841909604ea89b1122cba1c8e66ef676deb931"
+          expected = "6bb66f534f310a2e7545f90bf3f2a240c678d11b215a9f657f4c8d8dd7589e4e"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
               archive.extractall(".", filter="data")
           pathlib.Path("analizez-src.tar.xz").unlink()
           pathlib.Path("native-update.marker").unlink()
-          subprocess.run(["git", "add", "-A"], check=True)
           PY
 
       - name: Nächste Alpha-Version
@@ -64,59 +59,16 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(cat VERSION)
-
           if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
             VERSION=$(python scripts/next_alpha.py "$VERSION")
-            echo "Nächste Alpha-Version: $VERSION"
-          else
-            echo "Neue Alpha-Version: $VERSION"
           fi
-
-          NUMBER=${VERSION%%.*}
-          LETTER=${VERSION##*.}
-          INDEX=$(python -c "print(ord('$LETTER') - 96)")
-          SEMVER="$NUMBER.$INDEX.0"
-
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
-
-          python - "$VERSION" "$SEMVER" <<'PY'
-          import json
-          import pathlib
-          import re
-          import sys
-
-          version, semver = sys.argv[1], sys.argv[2]
-          root = pathlib.Path(".")
-
-          (root / "VERSION").write_text(version + "\n", encoding="utf-8")
-          (root / "src-tauri/src/version.rs").write_text(
-              f'pub const ALPHA_VERSION: &str = "{version}";\n', encoding="utf-8"
-          )
-          (root / "web/js/version.js").write_text(
-              f'window.ANALIZEZ_VERSION = "{version}";\n', encoding="utf-8"
-          )
-
-          cargo = root / "src-tauri/Cargo.toml"
-          text = cargo.read_text(encoding="utf-8")
-          text = re.sub(r'(?m)^version = ".*"$', f'version = "{semver}"', text, count=1)
-          cargo.write_text(text, encoding="utf-8")
-
-          config = root / "src-tauri/tauri.conf.json"
-          data = json.loads(config.read_text(encoding="utf-8"))
-          data["version"] = semver
-          config.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-          PY
-
+          echo "$VERSION" > VERSION
           git config user.name "Meralchen"
           git config user.email "67538314+Meralchen@users.noreply.github.com"
-          git add VERSION src-tauri/Cargo.toml src-tauri/tauri.conf.json src-tauri/src/version.rs web/js/version.js
-
-          if ! git diff --cached --quiet; then
-            git commit -m "Alpha v$VERSION"
-            git push origin HEAD:main
-          fi
-
+          git add -A
+          git commit -m "Alpha v$VERSION"
+          git push origin HEAD:main
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Rust einrichten
@@ -135,9 +87,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $exe = "native/target/release/analizez.exe"
-          if (-not (Test-Path -LiteralPath $exe)) { throw "Die native Windows-App wurde nicht gebaut." }
-          Copy-Item -LiteralPath $exe -Destination "dist/analizez-windows-x86_64.exe"
+          Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64.exe"
 
       - name: Windows-App bauen (mit Konsole)
         run: cargo build --release --manifest-path native/Cargo.toml -p analizez --features console
@@ -146,17 +96,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = "native/target/release/analizez.exe"
-          if (-not (Test-Path -LiteralPath $exe)) { throw "Die Konsolen-Variante wurde nicht gebaut." }
-          Copy-Item -LiteralPath $exe -Destination "dist/analizez-windows-x86_64-console.exe"
+          Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64-console.exe"
           Get-ChildItem -Path dist
-
-      - name: Build als Artefakt sichern
-        uses: actions/upload-artifact@v4
-        with:
-          name: analizez-windows-alpha
-          path: dist/*
-          if-no-files-found: error
 
       - name: Release erstellen
         uses: softprops/action-gh-release@v2
@@ -169,34 +110,27 @@ jobs:
 
             Fettkugeln und Partikel in Mikroskopbildern messen.
 
-            Diese Alpha-Version wurde automatisch aus `main` gebaut. Die nächste
-            Version entsteht bei jedem Push auf `main`: 0.a → 0.b → … → 0.z →
-            1.a → … Die native App prüft beim Start auf eine neue Alpha und
-            öffnet die Release-Seite.
+            ### Neu in dieser Alpha
+
+            - ROI: Rechteck, Ellipse, Freihand, mehrere Regionen und Ausschlussflächen. Messung nur im ROI; Liste mit Fläche; Maske als PNG/TIFF; ROIs als ImageJ-ZIP.
+            - Stapel-QC als eigene Ansicht mit Ampel, Grund und Klick zum Öffnen.
+            - Flat-Field-Ausgleich mit Vorher/Nachher-Vorschau.
+            - Volumen für Z-Stapel aus Fläche, Schichtdicke und Metadaten.
+            - Statistik, Boxplot, Prüfsumme und Wiederholungsabweichung im PDF.
+            - GraphPad/Prism-CSV mit getrennten Objekt- und Bildwerten.
+            - Fiji-CSV als Tabelle mit Spaltenzuordnung und Abweichung pro Kennzahl.
+            - Sitzung und Absturz-Wiederherstellung mit Bild, ROIs und Einstellungen.
 
             ### Windows
 
-            - `analizez-windows-x86_64.exe` – portable native App ohne Konsolenfenster, keine Installation nötig.
-            - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsolenfenster, für Fehlersuche und Protokoll.
-            - Ein Installer ist in dieser nativen Alpha noch nicht enthalten.
+            - `analizez-windows-x86_64.exe` – portable App ohne Konsolenfenster.
+            - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsole.
+            - Kein Installer. SmartScreen kann beim ersten Start warnen.
 
-            Windows kann beim ersten Start einen SmartScreen-Hinweis zeigen, weil
-            die Datei nicht signiert ist. Mit „Weitere Informationen → Trotzdem
-            ausführen“ startet das Programm.
+            ### Noch offen
 
-            ### App
-
-            Zwei Tabs: **Analyse** für Bilder und Messwerte, **KI** für markierte
-            Kandidaten und ein kleines Kandidatenmodell. Die Daten bleiben lokal.
-
-            ### Web-App
-
-            https://meralchen.github.io/analizez/
-
-            ### Ursprung
-
-            Die fachliche Idee und das ursprüngliche Fiji-Makro kommen von Meralchen.
-            Das Makro bleibt im Ordner `legacy/` erhalten.
+            - Deutsch/Englisch umschaltbar ist noch nicht fertig.
+            - Kacheln für sehr große Bilder sind noch nicht fertig; die volle Auflösung bleibt aktiv.
           files: |
             dist/analizez-windows-x86_64.exe
             dist/analizez-windows-x86_64-console.exe
@@ -204,10 +138,3 @@ jobs:
           draft: false
           prerelease: false
           make_latest: true
-
-      - name: Web-App aktualisieren
-        if: success()
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run pages.yml --ref main
