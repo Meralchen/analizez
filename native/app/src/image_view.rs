@@ -40,6 +40,8 @@ pub struct ImageState {
     pub image: RgbaImage,
     /// Image before flat-field correction, kept so the correction can be undone.
     pub pre_flat: Option<RgbaImage>,
+    /// Raw intensities before flat-field correction.
+    pub pre_flat_intensity: Option<Vec<f32>>,
     pub intensity: Option<Vec<f32>>,
     pub texture: TextureHandle,
     pub name: String,
@@ -74,6 +76,11 @@ pub struct ImageState {
     pub channel_tex: Option<TextureHandle>,
     /// One-shot request from the object table to scroll to a blob.
     pub focus_request: Option<usize>,
+    /// Two points of the free line profile, in full-resolution pixels.
+    pub profile_points: Vec<Pos2>,
+    pub profile_pick: bool,
+    /// Set when both points are new and the profile must be recomputed.
+    pub profile_dirty: bool,
 }
 
 impl ImageState {
@@ -234,7 +241,7 @@ impl ImageState {
             ui.add_space(6.0);
 
             let available = ui.available_size();
-            let stage_height = (available.y * 0.62).clamp(300.0, 660.0);
+            let stage_height = (available.y * 0.74).clamp(280.0, 620.0);
             let preview = self.texture.size();
             let fit = ((available.x - 8.0) / preview[0] as f32)
                 .min((stage_height - 8.0) / preview[1] as f32)
@@ -250,8 +257,60 @@ impl ImageState {
             ScrollArea::both()
                 .id_salt("stage-image")
                 .max_height(stage_height)
-                .auto_shrink([false, false])
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    let offset = ((ui.available_width() - size.x) * 0.5).max(0.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(offset);
+                        self.draw_stage_image(
+                            ui,
+                            blobs,
+                            show_mask,
+                            show_cloud,
+                            show_ids,
+                            display,
+                            size,
+                            to_screen,
+                            uv,
+                        );
+                    });
+                });
+
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(RichText::new(status).small()).selectable(false),
+            );
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    Color32::from_rgb(255, 190, 90),
+                    crate::text::t("Fläche"),
+                );
+                ui.colored_label(
+                    Color32::from_rgb(255, 178, 72),
+                    crate::text::t("Kügelchen"),
+                );
+                ui.colored_label(
+                    Color32::from_rgb(86, 200, 232),
+                    crate::text::t("Wolke"),
+                );
+            });
+            ui.add_space(6.0);
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stage_image(
+        &mut self,
+        ui: &mut Ui,
+        blobs: &[Blob],
+        show_mask: bool,
+        show_cloud: bool,
+        show_ids: bool,
+        display: Option<&TextureHandle>,
+        size: egui::Vec2,
+        to_screen: f32,
+        uv: Rect,
+    ) {
                     let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
                     let rect = response.rect;
                     let texture_id = display.unwrap_or(&self.texture).id();
@@ -386,6 +445,24 @@ impl ImageState {
                         }
                     }
 
+                    if self.profile_points.len() == 2 {
+                        let a = self.profile_points[0];
+                        let b = self.profile_points[1];
+                        let screen_a = rect.min + egui::vec2(a.x * to_screen, a.y * to_screen);
+                        let screen_b = rect.min + egui::vec2(b.x * to_screen, b.y * to_screen);
+                        painter.line_segment(
+                            [screen_a, screen_b],
+                            Stroke::new(1.6_f32, Color32::from_rgb(120, 246, 210)),
+                        );
+                        painter.circle_filled(screen_a, 4.0, Color32::from_rgb(120, 246, 210));
+                        painter.circle_filled(screen_b, 4.0, Color32::from_rgb(120, 246, 210));
+                    } else if self.profile_pick {
+                        for point in &self.profile_points {
+                            let screen = rect.min + egui::vec2(point.x * to_screen, point.y * to_screen);
+                            painter.circle_filled(screen, 4.0, Color32::from_rgb(120, 246, 210));
+                        }
+                    }
+
                     if !self.calib_points.is_empty() {
                         for point in &self.calib_points {
                             let screen = rect.min + egui::vec2(point.x * to_screen, point.y * to_screen);
@@ -503,10 +580,7 @@ impl ImageState {
                                         y1: b.y,
                                     }
                                 };
-                                let roi = Roi {
-                                    shape,
-                                    exclude: self.roi_exclude,
-                                };
+                                let roi = Roi::unnamed(shape, self.roi_exclude);
                                 self.record_roi_state();
                                 self.roi_areas
                                     .push(roi.area_px(self.original.0, self.original.1));
@@ -519,7 +593,16 @@ impl ImageState {
                     if response.clicked() {
                         if let Some(pointer) = response.interact_pointer_pos() {
                             let point = pointer_to_image(pointer);
-                            if self.calibrating {
+                            if self.profile_pick {
+                                if self.profile_points.len() >= 2 {
+                                    self.profile_points.clear();
+                                }
+                                self.profile_points.push(point);
+                                if self.profile_points.len() == 2 {
+                                    self.profile_pick = false;
+                                    self.profile_dirty = true;
+                                }
+                            } else if self.calibrating {
                                 if self.calib_points.len() >= 2 {
                                     self.calib_points.clear();
                                 }
@@ -528,12 +611,12 @@ impl ImageState {
                                 self.roi_freehand.push(point);
                                 if response.double_clicked() && self.roi_freehand.len() >= 3 {
                                     let points = std::mem::take(&mut self.roi_freehand);
-                                    let roi = Roi {
-                                        shape: RoiShape::Polygon(
+                                    let roi = Roi::unnamed(
+                                        RoiShape::Polygon(
                                             points.iter().map(|p| (p.x, p.y)).collect(),
                                         ),
-                                        exclude: self.roi_exclude,
-                                    };
+                                        self.roi_exclude,
+                                    );
                                     self.record_roi_state();
                                     self.roi_areas
                                         .push(roi.area_px(self.original.0, self.original.1));
@@ -557,28 +640,6 @@ impl ImageState {
                             }
                         }
                     }
-                });
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(status).small());
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.colored_label(
-                        Color32::from_rgb(86, 200, 232),
-                        crate::text::t("● Wolke"),
-                    );
-                    ui.colored_label(
-                        Color32::from_rgb(255, 178, 72),
-                        crate::text::t("● Kügelchen"),
-                    );
-                    ui.colored_label(
-                        Color32::from_rgb(255, 190, 90),
-                        crate::text::t("● Fläche"),
-                    );
-                });
-            });
-            ui.add_space(6.0);
-        });
     }
 }
 

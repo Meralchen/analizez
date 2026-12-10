@@ -3,6 +3,7 @@ pub mod analysis;
 pub mod blind;
 pub mod channels;
 pub mod classifier;
+pub mod coloc;
 pub mod cloud;
 pub mod demo;
 pub mod example;
@@ -14,10 +15,14 @@ pub mod measure;
 pub mod metadata;
 pub mod methods;
 pub mod projection;
+pub mod profile;
 pub mod qc;
 pub mod repeat;
 pub mod roi;
 pub mod stats;
+pub mod threshold;
+pub mod tracking;
+pub mod figure;
 
 pub use analysis::{
     analyze, analyze_tiled, analyze_with_intensity, analyze_with_roi, AnalysisResult, Blob, Channel,
@@ -29,19 +34,24 @@ pub use flat_field::{flat_field, flat_field_gray};
 pub use i18n::Lang;
 pub use imagej_roi::imagej_roi_zip;
 pub use methods::{methods_text, methods_text_lang};
-pub use projection::{project, volume_um3, Projection};
+pub use projection::{orthogonal, project, volume_um3, Orthogonal, Projection};
 pub use qc::{qc, Qc};
 pub use repeat::{compare, fingerprint, RepeatReport};
-pub use roi::{rasterize, Roi, RoiHistory, RoiSnapshot, Shape};
+pub use roi::{rasterize, Roi, RoiHistory, RoiSet, RoiSnapshot, Shape};
 pub use stats::{
-    boxplot_image, boxplot_png, compare as compare_groups, kruskal_wallis, paired, Comparison,
-    GroupStats, MultiComparison, PairedComparison, PairwiseComparison,
+    boxplot_image, boxplot_png, compare as compare_groups, kruskal_wallis, paired, violin_image,
+    Comparison, GroupStats, MultiComparison, PairedComparison, PairwiseComparison,
 };
 pub use measure::{colocalization, image_stats, protein_stats, ripley_k, ColocStats, ImageStats, ProteinStats, RipleyPoint};
 pub use classifier::{features, train, LogisticModel, Sample, TrainReport, FEATURES};
 pub use channels::{
     default_settings, ChannelMode, ChannelSetting, Lut, MathChannel, MathOp,
 };
+pub use coloc::{colocalization as coloc_analysis, ColocOptions, ColocResult, ObjectPearson};
+pub use profile::{line_profile, ProfilePoint};
+pub use threshold::{background_uniformity, MethodComparison, ThresholdMethod, Uniformity};
+pub use tracking::{track, Track, TrackPoint};
+pub use figure::{FigureOptions};
 pub use cloud::{cloud_stats, uniformity, CloudStats, Density};
 pub use demo::demo_image;
 pub use metadata::{parse_ome_slice, read_metadata, Metadata, ScaleCandidate};

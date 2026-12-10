@@ -12,10 +12,16 @@ pub fn imagej_roi_zip(width: u32, height: u32, rois: &[Roi], image_name: &str) -
     for (index, roi) in rois.iter().enumerate() {
         let area = roi.area_px(width, height);
         let kind = if roi.exclude { "exclude" } else { "roi" };
+        let custom = safe_name(&roi.name);
+        let label = if roi.name.trim().is_empty() {
+            kind.to_string()
+        } else {
+            format!("{kind}-{custom}")
+        };
         let mut name = format!(
             "{}-{}-{:03}-{}px2.roi",
             safe_name(image_name),
-            kind,
+            label,
             index + 1,
             area
         );
@@ -175,15 +181,15 @@ mod tests {
 
     #[test]
     fn zip_has_local_header_and_roi_magic() {
-        let roi = Roi {
-            shape: Shape::Rect {
+        let roi = Roi::unnamed(
+            Shape::Rect {
                 x0: 5.0,
                 y0: 6.0,
                 x1: 15.0,
                 y1: 16.0,
             },
-            exclude: false,
-        };
+            false,
+        );
         let zip = imagej_roi_zip(50, 50, &[roi], "bild.png");
         assert_eq!(&zip[..4], b"PK\x03\x04");
         assert!(zip.windows(4).any(|window| window == b"Iout"));
@@ -191,15 +197,15 @@ mod tests {
 
     #[test]
     fn rectangle_bounds_are_written() {
-        let roi = Roi {
-            shape: Shape::Rect {
+        let roi = Roi::unnamed(
+            Shape::Rect {
                 x0: 5.0,
                 y0: 6.0,
                 x1: 15.0,
                 y1: 16.0,
             },
-            exclude: false,
-        };
+            false,
+        );
         let bytes = encode_roi(&roi, 50, 50);
         assert_eq!(&bytes[..4], b"Iout");
         assert_eq!(bytes[4..6], 227u16.to_le_bytes());

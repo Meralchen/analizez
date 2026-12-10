@@ -269,7 +269,7 @@ Der Workflow **Alpha Release** macht das automatisch:
    Bildern:
    - `analizez-windows-x86_64.exe` (portable, native App ohne Konsole)
    - `analizez-windows-x86_64-console.exe` (gleiche App mit Konsolenfenster)
-   - `analizez-handbuch.pdf` (deutsches Handbuch, neun Seiten)
+   - `analizez-handbuch.pdf` (deutsches Handbuch, zehn Seiten)
 5. Er stößt den Workflow **Web-App** an, damit die Browser-Version dieselbe
    Nummer bekommt.
 

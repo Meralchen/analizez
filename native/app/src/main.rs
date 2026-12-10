@@ -12,11 +12,15 @@ mod assistant;
 mod batch;
 mod cli;
 mod export;
+mod help;
 mod image_view;
 mod import;
 mod protocol;
 mod report;
+mod project;
+mod series;
 mod update;
+mod xlsx;
 
 use eframe::egui;
 

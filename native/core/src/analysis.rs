@@ -48,6 +48,16 @@ pub struct Params {
     pub flatten: bool,
     pub exclude_border: bool,
     pub channel: Channel,
+    /// Histogram threshold method. Added in 0.p; old protocols use Otsu.
+    #[serde(default)]
+    pub threshold_method: crate::threshold::Method,
+    /// Fill holes inside a connected object. Off is useful for rings.
+    #[serde(default = "default_true")]
+    pub fill_holes: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Params {
@@ -64,6 +74,8 @@ impl Default for Params {
             flatten: true,
             exclude_border: true,
             channel: Channel::Luma,
+            threshold_method: crate::threshold::Method::Otsu,
+            fill_holes: true,
         }
     }
 }
@@ -104,7 +116,10 @@ pub struct AnalysisResult {
     pub blobs: Vec<Blob>,
     pub mask: Vec<u8>,
     pub threshold: f32,
+    pub threshold_method: crate::threshold::Method,
     pub polarity: Polarity,
+    /// Set when automatic polarity is close to a tie.
+    pub polarity_warning: Option<String>,
     pub split_count: usize,
     pub counts: Counts,
     /// Number of work tiles. 1 means the full image was processed at once.
@@ -320,21 +335,33 @@ fn analyze_inner(
         );
     }
 
-    let threshold = otsu(&hist, n);
+    let threshold = crate::threshold::threshold(&hist, params.threshold_method) as i32;
+    let _ = n;
     let mut dark_pixels = 0u64;
     for i in 0..=threshold.max(0) as usize {
         dark_pixels += hist[i] as u64;
     }
 
+    let dark_fraction = dark_pixels as f32 / n as f32;
     let polarity = match params.polarity {
         Polarity::Auto => {
-            if (dark_pixels as f32) <= n as f32 / 2.0 {
+            if dark_fraction <= 0.5 {
                 Polarity::Dark
             } else {
                 Polarity::Bright
             }
         }
         other => other,
+    };
+    let polarity_warning = if params.polarity == Polarity::Auto
+        && (0.35..=0.65).contains(&dark_fraction)
+    {
+        Some(
+            "Die automatische Polarität ist unsicher: hell und dunkel sind fast gleich häufig. Bitte die Polarität von Hand wählen."
+                .to_string(),
+        )
+    } else {
+        None
     };
 
     let offset = params.threshold_offset as f32;
@@ -381,7 +408,9 @@ fn analyze_inner(
         });
     }
 
-    fill_holes(&mut mask, w, h);
+    if params.fill_holes {
+        fill_holes(&mut mask, w, h);
+    }
     if let Some(roi) = roi {
         for i in 0..n {
             mask[i] &= roi[i];
@@ -448,6 +477,12 @@ fn analyze_inner(
                         continue;
                     }
                     let q = row + xx as usize;
+                    if let Some(roi) = roi {
+                        if roi[q] == 0 {
+                            // The region cuts the object: treat it like an image edge.
+                            border = true;
+                        }
+                    }
                     if mask[q] != 0 && labels[q] == 0 {
                         labels[q] = id;
                         stack.push(q);
@@ -585,7 +620,9 @@ fn analyze_inner(
         blobs,
         mask,
         threshold: threshold as f32,
+        threshold_method: params.threshold_method,
         polarity,
+        polarity_warning,
         split_count,
         counts,
         tiles,
@@ -1607,6 +1644,93 @@ mod tests {
         assert!(result.blobs.len() >= 2);
         assert!(result.blobs.iter().any(|blob| blob.estimated));
         assert!(result.blobs.iter().all(|blob| blob.perimeter > 0.0));
+    }
+
+    #[test]
+    fn fill_holes_can_be_switched_off_for_rings() {
+        let mut img = white(120, 120);
+        circle(&mut img, 60, 60, 20, [30, 30, 30, 255]);
+        circle(&mut img, 60, 60, 10, [245, 245, 245, 255]);
+        let base = Params {
+            min_d: 3.0,
+            min_round: 0.0,
+            min_solidity: 0.0,
+            split: false,
+            flatten: false,
+            exclude_border: false,
+            ..Default::default()
+        };
+        let filled = analyze(&img, &base).expect("filled");
+        let ring = analyze(
+            &img,
+            &Params {
+                fill_holes: false,
+                ..base.clone()
+            },
+        )
+        .expect("ring");
+        assert_eq!(filled.blobs.len(), 1);
+        assert_eq!(ring.blobs.len(), 1);
+        assert!(
+            filled.blobs[0].area > ring.blobs[0].area * 1.25,
+            "filled={} ring={}",
+            filled.blobs[0].area,
+            ring.blobs[0].area
+        );
+    }
+
+    #[test]
+    fn threshold_method_is_recorded_and_used() {
+        let mut img = white(160, 160);
+        circle(&mut img, 80, 80, 18, [30, 30, 30, 255]);
+        let result = analyze(
+            &img,
+            &Params {
+                threshold_method: crate::threshold::Method::Triangle,
+                min_d: 3.0,
+                ..Default::default()
+            },
+        )
+        .expect("triangle analysis");
+        assert_eq!(result.threshold_method, crate::threshold::Method::Triangle);
+        assert!(result.threshold > 0.0 && result.threshold < 255.0);
+    }
+
+    #[test]
+    fn roi_edge_marks_partial_objects_as_border() {
+        let mut img = white(100, 100);
+        circle(&mut img, 95, 50, 12, [30, 30, 30, 255]);
+        let mut roi = vec![0u8; 100 * 100];
+        for y in 0..100 {
+            for x in 0..90 {
+                roi[y * 100 + x] = 1;
+            }
+        }
+        let params = Params {
+            min_d: 2.0,
+            exclude_border: true,
+            ..Default::default()
+        };
+        let result = analyze_with_roi(&img, None, &params, &roi).expect("roi");
+        assert!(result.blobs.is_empty(), "partial object was kept");
+        assert!(result.counts.border >= 1);
+    }
+
+    #[test]
+    fn automatic_polarity_warns_on_a_near_tie() {
+        let img = RgbaImage::from_fn(256, 80, |x, _| {
+            let value = x as u8;
+            Rgba([value, value, value, 255])
+        });
+        let result = analyze(
+            &img,
+            &Params {
+                flatten: false,
+                ..Default::default()
+            },
+        )
+        .expect("analysis");
+        assert!(result.polarity_warning.is_some());
     }
 
     #[test]

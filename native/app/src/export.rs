@@ -2,13 +2,13 @@ use analizez_core::{Blob, ImageStats, MultiComparison, PairedComparison};
 use image::{Rgba, RgbaImage};
 use std::path::Path;
 
-pub fn csv(path: &Path, blobs: &[Blob], factor: f32, unit: &str) -> Result<(), String> {
+pub fn csv(path: &Path, blobs: &[Blob], factor: f32, unit: &str, group_name: &str) -> Result<(), String> {
     let mut out = String::new();
     out.push('\u{FEFF}');
     out.push_str(if crate::text::lang() == crate::text::Lang::En {
-        "No;X;Y;Diameter;Feret_min;Feret_max;Perimeter;Area;Roundness;Solidity;Aspect;Mean;Maximum;Integrated;Group;Estimated;Unit\r\n"
+        "No;X;Y;Diameter;Feret_min;Feret_max;Perimeter;Area;Roundness;Solidity;Aspect;Mean;Maximum;Integrated;Group;Cluster;Estimated;Unit\r\n"
     } else {
-        "Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Schaetzung;Einheit\r\n"
+        "Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Cluster;Schaetzung;Einheit\r\n"
     });
     for blob in blobs {
         let roundness = if blob.estimated {
@@ -22,7 +22,7 @@ pub fn csv(path: &Path, blobs: &[Blob], factor: f32, unit: &str) -> Result<(), S
             fmt_num(blob.solidity, 3)
         };
         out.push_str(&format!(
-            "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
+            "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
             blob.id,
             fmt_num(blob.cx * factor, 3),
             fmt_num(blob.cy * factor, 3),
@@ -37,6 +37,7 @@ pub fn csv(path: &Path, blobs: &[Blob], factor: f32, unit: &str) -> Result<(), S
             fmt_num(blob.mean_intensity, 2),
             fmt_num(blob.max_intensity, 2),
             fmt_num(blob.integrated_intensity, 1),
+            csv_text(group_name),
             blob.group,
             if blob.estimated { 1 } else { 0 },
             unit
@@ -213,6 +214,78 @@ pub fn summary_csv(
     std::fs::write(path, out).map_err(|error| format!("Speichern fehlgeschlagen: {error}"))
 }
 
+/// Object table as a real Excel workbook. Headers carry the unit.
+pub fn xlsx_objects(
+    path: &Path,
+    blobs: &[Blob],
+    factor: f32,
+    unit: &str,
+    group_name: &str,
+) -> Result<(), String> {
+    let en = crate::text::lang() == crate::text::Lang::En;
+    let headers: Vec<String> = if en {
+        vec![
+            "No".into(), "X".into(), "Y".into(), format!("Diameter_{unit}"),
+            format!("Feret_min_{unit}"), format!("Feret_max_{unit}"), format!("Perimeter_{unit}"),
+            format!("Area_{unit}2"), "Roundness".into(), "Solidity".into(), "Aspect".into(),
+            "Mean_intensity".into(), "Max_intensity".into(), "Integrated".into(),
+            format!("Nearest_neighbour_{unit}"), "Group".into(), "Cluster".into(), "Estimated".into(), "Unit".into(),
+        ]
+    } else {
+        vec![
+            "Nr".into(), "X".into(), "Y".into(), format!("Durchmesser_{unit}"),
+            format!("Feret_min_{unit}"), format!("Feret_max_{unit}"), format!("Umfang_{unit}"),
+            format!("Flaeche_{unit}2"), "Rundheit".into(), "Soliditaet".into(), "Aspekt".into(),
+            "Mittelwert".into(), "Maximum".into(), "Integriert".into(),
+            format!("Abstand_zum_naechsten_{unit}"), "Gruppe".into(), "Cluster".into(), "Schaetzung".into(), "Einheit".into(),
+        ]
+    };
+    let mut rows = Vec::with_capacity(blobs.len());
+    for blob in blobs {
+        let neighbour = nearest_neighbour(blobs, blob)
+            .map(|distance| distance * factor)
+            .unwrap_or(f32::NAN);
+        rows.push(vec![
+            crate::xlsx::Cell::Number(blob.id as f64),
+            crate::xlsx::Cell::Number((blob.cx * factor) as f64),
+            crate::xlsx::Cell::Number((blob.cy * factor) as f64),
+            crate::xlsx::Cell::Number((blob.d_eq * factor) as f64),
+            crate::xlsx::Cell::Number((blob.feret_min * factor) as f64),
+            crate::xlsx::Cell::Number((blob.feret_max * factor) as f64),
+            crate::xlsx::Cell::Number((blob.perimeter * factor) as f64),
+            crate::xlsx::Cell::Number((blob.area * factor * factor) as f64),
+            crate::xlsx::Cell::Number(blob.roundness as f64),
+            crate::xlsx::Cell::Number(blob.solidity as f64),
+            crate::xlsx::Cell::Number(blob.aspect as f64),
+            crate::xlsx::Cell::Number(blob.mean_intensity as f64),
+            crate::xlsx::Cell::Number(blob.max_intensity as f64),
+            crate::xlsx::Cell::Number(blob.integrated_intensity as f64),
+            crate::xlsx::Cell::Number(if neighbour.is_finite() { neighbour as f64 } else { f64::NAN }),
+            crate::xlsx::Cell::Text(group_name.to_string()),
+            crate::xlsx::Cell::Number(blob.group as f64),
+            crate::xlsx::Cell::Number(if blob.estimated { 1.0 } else { 0.0 }),
+            crate::xlsx::Cell::Text(unit.to_string()),
+        ]);
+    }
+    crate::xlsx::write(path, "Objekte", &headers, &rows)
+}
+
+fn nearest_neighbour(blobs: &[Blob], blob: &Blob) -> Option<f32> {
+    let mut best = f32::INFINITY;
+    for other in blobs {
+        if other.id == blob.id {
+            continue;
+        }
+        let dx = other.cx - blob.cx;
+        let dy = other.cy - blob.cy;
+        let distance = (dx * dx + dy * dy).sqrt();
+        if distance < best {
+            best = distance;
+        }
+    }
+    best.is_finite().then_some(best)
+}
+
 fn csv_text(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
@@ -294,6 +367,22 @@ mod tests {
         assert!(text.contains("Kruskal-Wallis"));
         assert!(text.contains("p_Holm") || text.contains("p Holm"));
         assert!(text.contains("1-2"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn xlsx_objects_writes_a_real_workbook_with_units() {
+        let path = std::env::temp_dir().join(format!(
+            "analizez-objects-{}.xlsx",
+            std::process::id()
+        ));
+        xlsx_objects(&path, &[blob(1, 4.0), blob(2, 6.0)], 0.5, "µm", "A").expect("xlsx");
+        let bytes = std::fs::read(&path).expect("read");
+        assert_eq!(&bytes[..2], b"PK");
+        assert!(bytes.len() > 1000);
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("Objekte"));
+        assert!(text.contains("Durchmesser"));
         let _ = std::fs::remove_file(path);
     }
 

@@ -54,11 +54,30 @@ impl RoiHistory {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Roi {
+    /// User-visible name. Empty means "region N".
+    #[serde(default)]
+    pub name: String,
     pub shape: Shape,
     pub exclude: bool,
 }
 
 impl Roi {
+    pub fn unnamed(shape: Shape, exclude: bool) -> Self {
+        Self {
+            name: String::new(),
+            shape,
+            exclude,
+        }
+    }
+
+    pub fn display_name(&self, index: usize) -> String {
+        if self.name.trim().is_empty() {
+            format!("{}", index + 1)
+        } else {
+            self.name.clone()
+        }
+    }
+
     pub fn area_px(&self, width: u32, height: u32) -> u32 {
         if width == 0 || height == 0 {
             return 0;
@@ -101,6 +120,104 @@ impl Roi {
                 (min_x, min_y, max_x - min_x, max_y - min_y)
             }
         }
+    }
+
+    /// Scale and shift this region to another image size.
+    pub fn transformed(&self, sx: f32, sy: f32, dx: f32, dy: f32) -> Self {
+        let shape = match &self.shape {
+            Shape::Rect { x0, y0, x1, y1 } => Shape::Rect {
+                x0: x0 * sx + dx,
+                y0: y0 * sy + dy,
+                x1: x1 * sx + dx,
+                y1: y1 * sy + dy,
+            },
+            Shape::Ellipse { cx, cy, rx, ry } => Shape::Ellipse {
+                cx: cx * sx + dx,
+                cy: cy * sy + dy,
+                rx: rx * sx,
+                ry: ry * sy,
+            },
+            Shape::Polygon(points) => Shape::Polygon(
+                points
+                    .iter()
+                    .map(|(x, y)| (x * sx + dx, y * sy + dy))
+                    .collect(),
+            ),
+        };
+        Self {
+            name: self.name.clone(),
+            shape,
+            exclude: self.exclude,
+        }
+    }
+}
+
+/// Serializable set of named regions, independent of one image.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoiSet {
+    pub format: String,
+    pub version: u32,
+    pub width: u32,
+    pub height: u32,
+    pub rois: Vec<Roi>,
+}
+
+pub const ROI_SET_FORMAT: &str = "analizez-roi-set";
+
+impl RoiSet {
+    pub fn new(width: u32, height: u32, rois: &[Roi]) -> Self {
+        Self {
+            format: ROI_SET_FORMAT.to_string(),
+            version: 1,
+            width,
+            height,
+            rois: rois.to_vec(),
+        }
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|error| format!("ROI-Satz JSON fehlgeschlagen: {error}"))?;
+        std::fs::write(path, text).map_err(|error| format!("ROI-Satz speichern fehlgeschlagen: {error}"))
+    }
+
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("ROI-Satz lesen fehlgeschlagen: {error}"))?;
+        let set: Self = serde_json::from_str(&text)
+            .map_err(|error| format!("ROI-Satz ungültig: {error}"))?;
+        if set.format != ROI_SET_FORMAT {
+            return Err("Das ist kein analizez-ROI-Satz.".to_string());
+        }
+        if set.width == 0 || set.height == 0 {
+            return Err("Der ROI-Satz hat keine gültige Bildgröße.".to_string());
+        }
+        Ok(set)
+    }
+
+    /// Fit the set to another image. Returns the new regions and a warning if
+    /// the aspect ratio differs by more than 5 %.
+    pub fn fit_to(&self, width: u32, height: u32) -> (Vec<Roi>, Option<String>) {
+        if width == 0 || height == 0 || self.width == 0 || self.height == 0 {
+            return (Vec::new(), Some("Bildgröße fehlt.".to_string()));
+        }
+        let sx = width as f32 / self.width as f32;
+        let sy = height as f32 / self.height as f32;
+        let warning = if (sx / sy.max(1e-6) - 1.0).abs() > 0.05 {
+            Some(format!(
+                "Seitenverhältnis weicht ab: ROI-Satz {}×{}, Bild {}×{}. Regionen werden getrennt in X und Y skaliert; bitte prüfen.",
+                self.width, self.height, width, height
+            ))
+        } else {
+            None
+        };
+        (
+            self.rois
+                .iter()
+                .map(|roi| roi.transformed(sx, sy, 0.0, 0.0))
+                .collect(),
+            warning,
+        )
     }
 }
 
@@ -165,15 +282,15 @@ mod tests {
 
     #[test]
     fn rectangle_limits_the_mask() {
-        let rois = vec![Roi {
-            shape: Shape::Rect {
+        let rois = vec![Roi::unnamed(
+            Shape::Rect {
                 x0: 2.0,
                 y0: 2.0,
                 x1: 5.0,
                 y1: 5.0,
             },
-            exclude: false,
-        }];
+            false,
+        )];
         let mask = rasterize(&rois, 8, 8);
         assert_eq!(mask[0], 0);
         assert_eq!(mask[3 * 8 + 3], 1);
@@ -183,24 +300,24 @@ mod tests {
     #[test]
     fn exclusion_wins_even_when_listed_first() {
         let rois = vec![
-            Roi {
-                shape: Shape::Rect {
+            Roi::unnamed(
+                Shape::Rect {
                     x0: 2.0,
                     y0: 2.0,
                     x1: 4.0,
                     y1: 4.0,
                 },
-                exclude: true,
-            },
-            Roi {
-                shape: Shape::Rect {
+                true,
+            ),
+            Roi::unnamed(
+                Shape::Rect {
                     x0: 0.0,
                     y0: 0.0,
                     x1: 8.0,
                     y1: 8.0,
                 },
-                exclude: false,
-            },
+                false,
+            ),
         ];
         let mask = rasterize(&rois, 8, 8);
         assert_eq!(mask[3 * 8 + 3], 0);
@@ -210,24 +327,24 @@ mod tests {
     #[test]
     fn exclusion_wins_over_inclusion() {
         let rois = vec![
-            Roi {
-                shape: Shape::Rect {
+            Roi::unnamed(
+                Shape::Rect {
                     x0: 0.0,
                     y0: 0.0,
                     x1: 8.0,
                     y1: 8.0,
                 },
-                exclude: false,
-            },
-            Roi {
-                shape: Shape::Rect {
+                false,
+            ),
+            Roi::unnamed(
+                Shape::Rect {
                     x0: 2.0,
                     y0: 2.0,
                     x1: 4.0,
                     y1: 4.0,
                 },
-                exclude: true,
-            },
+                true,
+            ),
         ];
         let mask = rasterize(&rois, 8, 8);
         assert_eq!(mask[3 * 8 + 3], 0);
@@ -236,30 +353,30 @@ mod tests {
 
     #[test]
     fn area_and_bounds_are_reported() {
-        let roi = Roi {
-            shape: Shape::Rect {
+        let roi = Roi::unnamed(
+            Shape::Rect {
                 x0: 2.0,
                 y0: 3.0,
                 x1: 7.0,
                 y1: 8.0,
             },
-            exclude: false,
-        };
+            false,
+        );
         assert_eq!(roi.area_px(10, 10), 25);
         assert_eq!(roi.bounds(), (2.0, 3.0, 5.0, 5.0));
     }
 
     #[test]
     fn roi_undo_restores_the_previous_list() {
-        let first = Roi {
-            shape: Shape::Rect {
+        let first = Roi::unnamed(
+            Shape::Rect {
                 x0: 1.0,
                 y0: 1.0,
                 x1: 3.0,
                 y1: 3.0,
             },
-            exclude: false,
-        };
+            false,
+        );
         let mut history = RoiHistory::default();
         history.record(RoiSnapshot {
             rois: Vec::new(),
@@ -281,18 +398,63 @@ mod tests {
 
     #[test]
     fn ellipse_is_round() {
-        let rois = vec![Roi {
-            shape: Shape::Ellipse {
+        let rois = vec![Roi::unnamed(
+            Shape::Ellipse {
                 cx: 5.0,
                 cy: 5.0,
                 rx: 3.0,
                 ry: 2.0,
             },
-            exclude: false,
-        }];
+            false,
+        )];
         let mask = rasterize(&rois, 10, 10);
         assert_eq!(mask[5 * 10 + 5], 1);
         assert_eq!(mask[5 * 10 + 9], 0);
         assert_eq!(mask[1 * 10 + 5], 0);
+    }
+
+    #[test]
+    fn names_and_roi_sets_survive_a_round_trip() {
+        let mut roi = Roi::unnamed(
+            Shape::Ellipse {
+                cx: 5.0,
+                cy: 6.0,
+                rx: 2.0,
+                ry: 3.0,
+            },
+            false,
+        );
+        roi.name = "Kern".to_string();
+        let set = RoiSet::new(10, 10, &[roi]);
+        let file = std::env::temp_dir().join(format!("analizez-roiset-{}.json", std::process::id()));
+        set.save(&file).expect("save");
+        let loaded = RoiSet::load(&file).expect("load");
+        assert_eq!(loaded.rois[0].name, "Kern");
+        let (fitted, warning) = loaded.fit_to(20, 20);
+        assert!(warning.is_none());
+        assert!((fitted[0].bounds().2 - 8.0).abs() < 1e-4);
+        if let Shape::Ellipse { rx, .. } = &fitted[0].shape {
+            assert!((*rx - 4.0).abs() < 1e-4);
+        } else {
+            panic!("expected ellipse");
+        }
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn transfer_warns_when_the_aspect_ratio_changes() {
+        let set = RoiSet::new(100, 100, &[Roi::unnamed(
+            Shape::Rect {
+                x0: 10.0,
+                y0: 10.0,
+                x1: 20.0,
+                y1: 20.0,
+            },
+            false,
+        )]);
+        let (rois, warning) = set.fit_to(200, 50);
+        assert!(warning.is_some());
+        assert_eq!(rois.len(), 1);
+        assert_eq!(rois[0].bounds(), (20.0, 5.0, 20.0, 5.0));
     }
 }

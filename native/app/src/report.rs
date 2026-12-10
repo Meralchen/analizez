@@ -22,6 +22,18 @@ pub struct ReportExtras {
     pub volume: Option<(f32, usize, f32)>,
     pub flat_field: bool,
     pub boxplot: Option<RgbaImage>,
+    pub app_version: String,
+    pub saved_at: String,
+    pub image_path: String,
+    pub image_checksum: String,
+    pub threshold_method: String,
+    pub fill_holes: bool,
+    pub roi_count: usize,
+    pub coloc: Option<analizez_core::ColocResult>,
+    pub q1_a: f32,
+    pub q3_a: f32,
+    pub q1_b: f32,
+    pub q3_b: f32,
 }
 
 pub fn pdf(
@@ -83,6 +95,38 @@ pub fn pdf(
         image.width(),
         image.height()
     ));
+    if !extras.app_version.is_empty() {
+        lines.push(lf!(
+            "Version: Alpha v{} | Datum: {}",
+            "Version: Alpha v{} | date: {}",
+            extras.app_version,
+            extras.saved_at
+        ));
+    }
+    if !extras.image_path.is_empty() {
+        lines.push(lf!("Datei: {}", "File: {}", extras.image_path));
+        lines.push(lf!("Prüfsumme: {}", "Checksum: {}", extras.image_checksum));
+    }
+    lines.push(lf!(
+        "Schwellenverfahren: {} | Löcher füllen: {} | ROIs: {}",
+        "Threshold method: {} | fill holes: {} | ROIs: {}",
+        extras.threshold_method,
+        if extras.fill_holes { "ja" } else { "nein" },
+        extras.roi_count
+    ));
+    if let Some(coloc) = &extras.coloc {
+        lines.push(lf!(
+            "Kolokalisation: Pearson {:.3} | M1 {:.3} | M2 {:.3} | Overlap {:.3} | Costes p {:.4} ({} Tests, Seed {})",
+            "Colocalization: Pearson {:.3} | M1 {:.3} | M2 {:.3} | overlap {:.3} | Costes p {:.4} ({} tests, seed {})",
+            coloc.pearson,
+            coloc.manders_m1,
+            coloc.manders_m2,
+            coloc.overlap,
+            coloc.costes_p,
+            coloc.permutations,
+            coloc.seed
+        ));
+    }
     if factor != 1.0 {
         lines.push(lf!(
             "Maßstab: {:.5} µm pro Analyse-Pixel",
@@ -393,22 +437,26 @@ pub fn pdf(
         let mut stat_lines = Vec::new();
         if let Some(comparison) = &extras.comparison {
             stat_lines.push(lf!(
-                "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}",
-                "{}: n={}, median {:.2}, IQR {:.2} to {:.2}",
+                "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}, 95-%-CI {:.2} bis {:.2}",
+                "{}: n={}, median {:.2}, IQR {:.2} to {:.2}, 95% CI {:.2} to {:.2}",
                 extras.label_a,
                 comparison.a.n,
                 comparison.a.median * factor,
-                (comparison.a.mean - comparison.a.sd) * factor,
-                (comparison.a.mean + comparison.a.sd) * factor
+                extras.q1_a * factor,
+                extras.q3_a * factor,
+                comparison.a.ci_low * factor,
+                comparison.a.ci_high * factor
             ));
             stat_lines.push(lf!(
-                "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}",
-                "{}: n={}, median {:.2}, IQR {:.2} to {:.2}",
+                "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}, 95-%-CI {:.2} bis {:.2}",
+                "{}: n={}, median {:.2}, IQR {:.2} to {:.2}, 95% CI {:.2} to {:.2}",
                 extras.label_b,
                 comparison.b.n,
                 comparison.b.median * factor,
-                (comparison.b.mean - comparison.b.sd) * factor,
-                (comparison.b.mean + comparison.b.sd) * factor
+                extras.q1_b * factor,
+                extras.q3_b * factor,
+                comparison.b.ci_low * factor,
+                comparison.b.ci_high * factor
             ));
             stat_lines.push(lf!(
                 "Cohen d {:.2} | Mann-Whitney p {:.4} | Welch p {:.4}",
@@ -428,8 +476,8 @@ pub fn pdf(
                     .map(String::as_str)
                     .unwrap_or("?");
                 stat_lines.push(format!(
-                    "{label}: n={} · Median {:.2} · IQR {:.2}–{:.2}",
-                    group.n, group.median, group.min, group.max
+                    "{label}: n={} · Median {:.2} · 95-%-CI {:.2}–{:.2}",
+                    group.n, group.median, group.ci_low, group.ci_high
                 ));
             }
             stat_lines.push(lf!(
@@ -462,8 +510,8 @@ pub fn pdf(
         }
         stat_lines.push(
             lf!(
-                "Die Box zeigt Median und Quartile; Punkte sind Einzelwerte.",
-                "The box shows median and quartiles; points are single values."
+                "Box: Median und Quartile, Whisker bis 1,5×IQR, Punkte sind Ausreißer.",
+                "Box: median and quartiles, whiskers to 1.5×IQR, dots are outliers."
             )
             .to_string(),
         );

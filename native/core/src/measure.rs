@@ -267,9 +267,18 @@ pub fn colocalization(
     } else {
         0.0
     };
-    let overlap_denominator = (sum_a2 * sum_b2).sqrt();
-    let overlap = if overlap_denominator > 0.0 {
-        (sum_ab / overlap_denominator) as f32
+    // Manders overlap is the summed minimum over the smaller total signal.
+    // Unlike cosine similarity it is always in 0..=1.
+    let mut sum_min = 0f64;
+    for (va, vb) in a.iter().zip(b.iter()) {
+        sum_min += (*va as f64).min(*vb as f64);
+    }
+    let smaller = sum_a2.max(0.0);
+    let _ = (sum_ab, smaller);
+    let total_a: f64 = a.iter().map(|value| *value as f64).sum();
+    let total_b: f64 = b.iter().map(|value| *value as f64).sum();
+    let overlap = if total_a.min(total_b) > 0.0 {
+        (sum_min / total_a.min(total_b)).clamp(0.0, 1.0) as f32
     } else {
         0.0
     };
@@ -406,6 +415,14 @@ mod tests {
         assert!((stats.overlap - 1.0).abs() < 1e-4);
         assert!((stats.manders_m1 - 1.0).abs() < 1e-4);
         assert!((stats.manders_m2 - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn overlap_is_a_fraction_and_never_above_one() {
+        let stats = colocalization(&[1.0, 1.0], &[1.0, 0.0], 0.0, 0.0);
+        assert!((stats.overlap - 1.0).abs() < 1e-6, "overlap={}", stats.overlap);
+        let stats = colocalization(&[5.0, 1.0], &[1.0, 5.0], 0.0, 0.0);
+        assert!((0.0..=1.0).contains(&stats.overlap));
     }
 
     #[test]

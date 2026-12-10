@@ -53,6 +53,7 @@ fn main() {
             flatten: true,
             exclude_border: true,
             channel: Channel::Luma,
+            ..Params::default()
         };
         let result = match analyze(&image, &params) {
             Ok(result) => result,
