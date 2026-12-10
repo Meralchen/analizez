@@ -1,1 +1,1 @@
-pub const ALPHA_VERSION: &str = "0.m";
+pub const ALPHA_VERSION: &str = "0.n";
