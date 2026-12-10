@@ -19,13 +19,23 @@ pub enum BatchEvent {
     Failed(String),
 }
 
+#[derive(Clone, Debug)]
+pub struct BatchImage {
+    pub name: String,
+    pub path: PathBuf,
+    pub grade: u8,
+    pub grade_label: String,
+    pub reason: String,
+    pub objects: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BatchSummary {
     pub images: usize,
     pub objects: usize,
     pub failed: Vec<String>,
     pub cancelled: bool,
-    pub folder: PathBuf,
+    pub items: Vec<BatchImage>,
 }
 
 pub struct BatchHandle {
@@ -127,10 +137,8 @@ fn run(
     cancel: &AtomicBool,
     tx: &Sender<BatchEvent>,
 ) -> Result<BatchSummary, String> {
-    let mut summary = BatchSummary {
-        folder: folder.to_path_buf(),
-        ..Default::default()
-    };
+    let _ = folder;
+    let mut summary = BatchSummary::default();
     let mut object_rows = String::from(
         "\u{FEFF}Bild;Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Schaetzung\r\n",
     );
@@ -193,6 +201,18 @@ fn run(
         let quality = qc(&image, &result.blobs, scale.is_some());
         summary.images += 1;
         summary.objects += result.blobs.len();
+        summary.items.push(BatchImage {
+            name: name.clone(),
+            path: path.clone(),
+            grade: quality.grade,
+            grade_label: quality.grade_label().to_string(),
+            reason: if quality.flags.is_empty() {
+                "keine Warnung".to_string()
+            } else {
+                quality.flags.join("; ")
+            },
+            objects: result.blobs.len(),
+        });
 
         image_rows.push_str(&format!(
             "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",

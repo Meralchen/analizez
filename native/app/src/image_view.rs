@@ -1,12 +1,21 @@
-use analizez_core::{AnalysisResult, Blob, CloudStats, Metadata, Qc};
+use analizez_core::{AnalysisResult, Blob, CloudStats, Metadata, Qc, Roi, Shape as RoiShape};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, FontId, Frame, Layout, Pos2, Rect, RichText,
     ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui,
 };
 use image::{Rgba, RgbaImage};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoiTool {
+    Rect,
+    Ellipse,
+    Freehand,
+}
+
 pub struct ImageState {
     pub image: RgbaImage,
+    /// Image before flat-field correction, kept so the correction can be undone.
+    pub pre_flat: Option<RgbaImage>,
     pub intensity: Option<Vec<f32>>,
     pub texture: TextureHandle,
     pub name: String,
@@ -20,7 +29,15 @@ pub struct ImageState {
     pub result: Option<AnalysisResult>,
     pub cloud: Option<CloudStats>,
     pub qc: Option<Qc>,
-    pub roi_rect: Option<[f32; 4]>,
+    pub rois: Vec<Roi>,
+    pub roi_areas: Vec<u32>,
+    pub deleted_rois: Vec<Roi>,
+    pub roi_tool: Option<RoiTool>,
+    pub roi_exclude: bool,
+    pub selected_roi: Option<usize>,
+    pub roi_dirty: bool,
+    pub roi_draft: Option<(Pos2, Pos2)>,
+    pub roi_freehand: Vec<Pos2>,
     pub mask_tex: Option<TextureHandle>,
     pub cloud_tex: Option<TextureHandle>,
     pub selected: Option<usize>,
@@ -32,6 +49,10 @@ pub struct ImageState {
 impl ImageState {
     pub fn factor(&self) -> f32 {
         self.scale_file.unwrap_or(1.0)
+    }
+
+    pub fn roi_freehand_clear(&mut self) {
+        self.roi_freehand.clear();
     }
 
     pub fn unit(&self) -> &'static str {
@@ -168,7 +189,7 @@ impl ImageState {
                 .max_height(stage_height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let (response, painter) = ui.allocate_painter(size, Sense::click());
+                    let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
                     let rect = response.rect;
                     painter.image(self.texture.id(), rect, uv, Color32::WHITE);
 
@@ -183,15 +204,34 @@ impl ImageState {
                         }
                     }
 
-                    if let Some(roi) = self.roi_rect {
-                        let min = rect.min + egui::vec2(roi[0] * to_screen, roi[1] * to_screen);
-                        let max = rect.min
-                            + egui::vec2((roi[0] + roi[2]) * to_screen, (roi[1] + roi[3]) * to_screen);
-                        painter.rect_stroke(
-                            Rect::from_min_max(min, max),
-                            egui::Rounding::same(2.0),
-                            Stroke::new(2.0_f32, Color32::from_rgb(125, 236, 255)),
-                        );
+                    for (index, roi) in self.rois.iter().enumerate() {
+                        let selected = self.selected_roi == Some(index);
+                        let color = if roi.exclude {
+                            Color32::from_rgb(232, 110, 100)
+                        } else if selected {
+                            Color32::from_rgb(255, 245, 170)
+                        } else {
+                            Color32::from_rgb(125, 236, 255)
+                        };
+                        draw_roi(&painter, rect, &roi.shape, to_screen, color, selected);
+                    }
+                    if let Some((a, b)) = self.roi_draft {
+                        let min = rect.min + egui::vec2(a.x.min(b.x) * to_screen, a.y.min(b.y) * to_screen);
+                        let max = rect.min + egui::vec2(a.x.max(b.x) * to_screen, a.y.max(b.y) * to_screen);
+                        let stroke = Stroke::new(1.8_f32, Color32::from_rgb(255, 245, 170));
+                        if self.roi_tool == Some(RoiTool::Ellipse) {
+                            draw_ellipse(&painter, Rect::from_min_max(min, max), stroke);
+                        } else {
+                            painter.rect_stroke(Rect::from_min_max(min, max), egui::Rounding::same(2.0), stroke);
+                        }
+                    }
+                    if self.roi_tool == Some(RoiTool::Freehand) && self.roi_freehand.len() > 1 {
+                        let points: Vec<Pos2> = self
+                            .roi_freehand
+                            .iter()
+                            .map(|point| rect.min + egui::vec2(point.x * to_screen, point.y * to_screen))
+                            .collect();
+                        painter.add(egui::Shape::line(points, Stroke::new(1.8_f32, Color32::from_rgb(255, 245, 170))));
                     }
 
                     for blob in blobs {
@@ -295,19 +335,86 @@ impl ImageState {
                         }
                     }
 
+                    let pointer_to_image = |pointer: Pos2| {
+                        egui::pos2(
+                            (pointer.x - rect.left()) / to_screen,
+                            (pointer.y - rect.top()) / to_screen,
+                        )
+                    };
+                    if response.drag_started() {
+                        if let Some(pointer) = response.interact_pointer_pos() {
+                            if self.roi_tool == Some(RoiTool::Rect)
+                                || self.roi_tool == Some(RoiTool::Ellipse)
+                            {
+                                let point = pointer_to_image(pointer);
+                                self.roi_draft = Some((point, point));
+                            }
+                        }
+                    }
+                    if response.dragged() {
+                        if let (Some(pointer), Some((a, _))) =
+                            (response.interact_pointer_pos(), self.roi_draft)
+                        {
+                            let point = pointer_to_image(pointer);
+                            self.roi_draft = Some((a, point));
+                        }
+                    }
+                    if response.drag_stopped() {
+                        if let Some((a, b)) = self.roi_draft.take() {
+                            if (b - a).length() > 3.0 {
+                                let shape = if self.roi_tool == Some(RoiTool::Ellipse) {
+                                    RoiShape::Ellipse {
+                                        cx: (a.x + b.x) * 0.5,
+                                        cy: (a.y + b.y) * 0.5,
+                                        rx: (b.x - a.x).abs() * 0.5,
+                                        ry: (b.y - a.y).abs() * 0.5,
+                                    }
+                                } else {
+                                    RoiShape::Rect {
+                                        x0: a.x,
+                                        y0: a.y,
+                                        x1: b.x,
+                                        y1: b.y,
+                                    }
+                                };
+                                let roi = Roi {
+                                    shape,
+                                    exclude: self.roi_exclude,
+                                };
+                                self.roi_areas
+                                    .push(roi.area_px(self.original.0, self.original.1));
+                                self.rois.push(roi);
+                                self.selected_roi = Some(self.rois.len() - 1);
+                                self.roi_dirty = true;
+                            }
+                        }
+                    }
                     if response.clicked() {
                         if let Some(pointer) = response.interact_pointer_pos() {
-                            let point = egui::pos2(
-                                (pointer.x - rect.left()) / to_screen,
-                                (pointer.y - rect.top()) / to_screen,
-                            );
+                            let point = pointer_to_image(pointer);
                             if self.calibrating {
                                 if self.calib_points.len() >= 2 {
                                     self.calib_points.clear();
                                 }
                                 self.calib_points.push(point);
+                            } else if self.roi_tool == Some(RoiTool::Freehand) {
+                                self.roi_freehand.push(point);
+                                if response.double_clicked() && self.roi_freehand.len() >= 3 {
+                                    let points = std::mem::take(&mut self.roi_freehand);
+                                    let roi = Roi {
+                                        shape: RoiShape::Polygon(
+                                            points.iter().map(|p| (p.x, p.y)).collect(),
+                                        ),
+                                        exclude: self.roi_exclude,
+                                    };
+                                    self.roi_areas
+                                        .push(roi.area_px(self.original.0, self.original.1));
+                                    self.rois.push(roi);
+                                    self.selected_roi = Some(self.rois.len() - 1);
+                                    self.roi_dirty = true;
+                                }
                             } else {
-                                self.selected = blob_at(blobs, point).or_else(|| None);
+                                self.selected = blob_at(blobs, point);
                             }
                         }
                     }
@@ -325,6 +432,57 @@ impl ImageState {
             ui.add_space(6.0);
         });
     }
+}
+
+fn draw_roi(
+    painter: &egui::Painter,
+    rect: Rect,
+    shape: &RoiShape,
+    to_screen: f32,
+    color: Color32,
+    selected: bool,
+) {
+    let stroke = Stroke::new(if selected { 2.4_f32 } else { 1.8_f32 }, color);
+    match shape {
+        RoiShape::Rect { x0, y0, x1, y1 } => {
+            let min = rect.min + egui::vec2(x0.min(*x1) * to_screen, y0.min(*y1) * to_screen);
+            let max = rect.min + egui::vec2(x0.max(*x1) * to_screen, y0.max(*y1) * to_screen);
+            painter.rect_stroke(Rect::from_min_max(min, max), egui::Rounding::same(2.0), stroke);
+        }
+        RoiShape::Ellipse { cx, cy, rx, ry } => {
+            let center = rect.min + egui::vec2(cx * to_screen, cy * to_screen);
+            let ellipse = Rect::from_center_size(
+                center,
+                egui::vec2(rx * 2.0 * to_screen, ry * 2.0 * to_screen),
+            );
+            draw_ellipse(painter, ellipse, stroke);
+        }
+        RoiShape::Polygon(points) => {
+            if points.is_empty() {
+                return;
+            }
+            let mut screen: Vec<Pos2> = points
+                .iter()
+                .map(|(x, y)| rect.min + egui::vec2(x * to_screen, y * to_screen))
+                .collect();
+            if let Some(first) = screen.first().copied() {
+                screen.push(first);
+            }
+            painter.add(egui::Shape::line(screen, stroke));
+        }
+    }
+}
+
+fn draw_ellipse(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
+    let center = rect.center();
+    let radius = rect.size() * 0.5;
+    let points: Vec<Pos2> = (0..=64)
+        .map(|step| {
+            let angle = step as f32 / 64.0 * std::f32::consts::TAU;
+            center + egui::vec2(angle.cos() * radius.x, angle.sin() * radius.y)
+        })
+        .collect();
+    painter.add(egui::Shape::line(points, stroke));
 }
 
 fn blob_at(blobs: &[Blob], point: Pos2) -> Option<usize> {

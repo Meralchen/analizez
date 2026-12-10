@@ -1,16 +1,64 @@
 //! Regions of interest. A mask is 1 where pixels may be measured.
 
-#[derive(Clone, Debug)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Shape {
     Rect { x0: f32, y0: f32, x1: f32, y1: f32 },
     Ellipse { cx: f32, cy: f32, rx: f32, ry: f32 },
     Polygon(Vec<(f32, f32)>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Roi {
     pub shape: Shape,
     pub exclude: bool,
+}
+
+impl Roi {
+    pub fn area_px(&self, width: u32, height: u32) -> u32 {
+        if width == 0 || height == 0 {
+            return 0;
+        }
+        let mut count = 0u32;
+        for y in 0..height {
+            for x in 0..width {
+                if contains(&self.shape, x as f32 + 0.5, y as f32 + 0.5) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// Bounding box as `(x0, y0, width, height)`.
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        match &self.shape {
+            Shape::Rect { x0, y0, x1, y1 } => (
+                x0.min(*x1),
+                y0.min(*y1),
+                (x1 - x0).abs(),
+                (y1 - y0).abs(),
+            ),
+            Shape::Ellipse { cx, cy, rx, ry } => (cx - rx, cy - ry, rx * 2.0, ry * 2.0),
+            Shape::Polygon(points) => {
+                if points.is_empty() {
+                    return (0.0, 0.0, 0.0, 0.0);
+                }
+                let mut min_x = f32::INFINITY;
+                let mut min_y = f32::INFINITY;
+                let mut max_x = f32::NEG_INFINITY;
+                let mut max_y = f32::NEG_INFINITY;
+                for (x, y) in points {
+                    min_x = min_x.min(*x);
+                    min_y = min_y.min(*y);
+                    max_x = max_x.max(*x);
+                    max_y = max_y.max(*y);
+                }
+                (min_x, min_y, max_x - min_x, max_y - min_y)
+            }
+        }
+    }
 }
 
 /// Rasterise all regions. Without an include region the whole image is allowed.
@@ -18,12 +66,15 @@ pub fn rasterize(rois: &[Roi], width: u32, height: u32) -> Vec<u8> {
     let n = width as usize * height as usize;
     let has_include = rois.iter().any(|roi| !roi.exclude);
     let mut mask = vec![if has_include { 0 } else { 1 }; n];
-    for roi in rois {
-        let value = if roi.exclude { 0 } else { 1 };
-        for y in 0..height {
-            for x in 0..width {
-                if contains(&roi.shape, x as f32 + 0.5, y as f32 + 0.5) {
-                    mask[y as usize * width as usize + x as usize] = value;
+    // Inclusions first, exclusions second: a hole wins regardless of list order.
+    for exclude in [false, true] {
+        for roi in rois.iter().filter(|roi| roi.exclude == exclude) {
+            let value = if exclude { 0 } else { 1 };
+            for y in 0..height {
+                for x in 0..width {
+                    if contains(&roi.shape, x as f32 + 0.5, y as f32 + 0.5) {
+                        mask[y as usize * width as usize + x as usize] = value;
+                    }
                 }
             }
         }
@@ -87,6 +138,33 @@ mod tests {
     }
 
     #[test]
+    fn exclusion_wins_even_when_listed_first() {
+        let rois = vec![
+            Roi {
+                shape: Shape::Rect {
+                    x0: 2.0,
+                    y0: 2.0,
+                    x1: 4.0,
+                    y1: 4.0,
+                },
+                exclude: true,
+            },
+            Roi {
+                shape: Shape::Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 8.0,
+                    y1: 8.0,
+                },
+                exclude: false,
+            },
+        ];
+        let mask = rasterize(&rois, 8, 8);
+        assert_eq!(mask[3 * 8 + 3], 0);
+        assert_eq!(mask[1 * 8 + 1], 1);
+    }
+
+    #[test]
     fn exclusion_wins_over_inclusion() {
         let rois = vec![
             Roi {
@@ -111,6 +189,21 @@ mod tests {
         let mask = rasterize(&rois, 8, 8);
         assert_eq!(mask[3 * 8 + 3], 0);
         assert_eq!(mask[6 * 8 + 6], 1);
+    }
+
+    #[test]
+    fn area_and_bounds_are_reported() {
+        let roi = Roi {
+            shape: Shape::Rect {
+                x0: 2.0,
+                y0: 3.0,
+                x1: 7.0,
+                y1: 8.0,
+            },
+            exclude: false,
+        };
+        assert_eq!(roi.area_px(10, 10), 25);
+        assert_eq!(roi.bounds(), (2.0, 3.0, 5.0, 5.0));
     }
 
     #[test]

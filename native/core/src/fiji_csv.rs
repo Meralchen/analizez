@@ -3,8 +3,24 @@
 #[derive(Clone, Debug, Default)]
 pub struct FijiTable {
     pub header: Vec<String>,
+    pub rows: Vec<Vec<String>>,
     pub diameters: Vec<f32>,
     pub areas: Vec<f32>,
+}
+
+impl FijiTable {
+    pub fn column_values(&self, index: usize) -> Vec<f32> {
+        self.rows
+            .iter()
+            .filter_map(|row| row.get(index).and_then(|value| number(value)))
+            .collect()
+    }
+
+    pub fn numeric_columns(&self) -> Vec<usize> {
+        (0..self.header.len())
+            .filter(|index| !self.column_values(*index).is_empty())
+            .collect()
+    }
 }
 
 pub fn parse(text: &str) -> Result<FijiTable, String> {
@@ -36,7 +52,10 @@ pub fn parse(text: &str) -> Result<FijiTable, String> {
         ..Default::default()
     };
     for line in lines {
-        let fields: Vec<&str> = line.split(separator).collect();
+        let fields: Vec<String> = line
+            .split(separator)
+            .map(|value| value.trim().trim_matches('"').to_string())
+            .collect();
         if let Some(index) = diameter_index {
             if let Some(value) = fields.get(index).and_then(|value| number(value)) {
                 table.diameters.push(value);
@@ -47,6 +66,7 @@ pub fn parse(text: &str) -> Result<FijiTable, String> {
                 table.areas.push(value);
             }
         }
+        table.rows.push(fields);
     }
     if table.diameters.is_empty() && table.areas.is_empty() {
         return Err("Die Fiji-Tabelle enthält keine Zahlen.".to_string());
@@ -69,6 +89,14 @@ mod tests {
         let table = parse(text).unwrap();
         assert_eq!(table.diameters, vec![4.2, 5.1]);
         assert_eq!(table.areas, vec![12.5, 20.0]);
+        assert_eq!(table.rows.len(), 2);
+        assert_eq!(table.column_values(1), vec![12.5, 20.0]);
+    }
+
+    #[test]
+    fn finds_numeric_columns() {
+        let table = parse("Label;Area;Durchmesser;Gruppe\n1;12,5;4,2;A\n2;20;5,1;B\n").unwrap();
+        assert_eq!(table.numeric_columns(), vec![0, 1, 2]);
     }
 
     #[test]

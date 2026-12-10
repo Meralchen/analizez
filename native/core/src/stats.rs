@@ -145,14 +145,8 @@ fn percentile(sorted: &[f32], fraction: f32) -> f32 {
     sorted[low] + (sorted[high] - sorted[low]) * (position - low as f32)
 }
 
-/// Write a two-group boxplot as PNG. The y axis is scaled to both groups.
-pub fn boxplot_png(
-    path: &Path,
-    a: &[f32],
-    b: &[f32],
-    label_a: &str,
-    label_b: &str,
-) -> Result<(), String> {
+/// Build a two-group boxplot image. The y axis is scaled to both groups.
+pub fn boxplot_image(a: &[f32], b: &[f32], label_a: &str, label_b: &str) -> Result<RgbaImage, String> {
     let width = 640u32;
     let height = 420u32;
     let mut image = RgbaImage::from_pixel(width, height, Rgba([250, 249, 245, 255]));
@@ -204,7 +198,18 @@ pub fn boxplot_png(
         let label = if index == 0 { label_a } else { label_b };
         draw_text(&mut image, center - 30.0, height as f32 - 38.0, label, Rgba([40, 40, 40, 255]));
     }
-    image
+    Ok(image)
+}
+
+/// Write a two-group boxplot as PNG.
+pub fn boxplot_png(
+    path: &Path,
+    a: &[f32],
+    b: &[f32],
+    label_a: &str,
+    label_b: &str,
+) -> Result<(), String> {
+    boxplot_image(a, b, label_a, label_b)?
         .save(path)
         .map_err(|error| format!("Boxplot speichern fehlgeschlagen: {error}"))
 }

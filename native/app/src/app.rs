@@ -1,14 +1,14 @@
 use crate::ai::AiPanel;
 use crate::batch::{self, BatchEvent};
 use crate::export;
-use crate::image_view::ImageState;
+use crate::image_view::{ImageState, RoiTool};
 use crate::import;
 use crate::protocol::Protocol;
 use crate::report;
 use crate::update::UpdateChecker;
 use analizez_core::{
     colocalization, image_stats, protein_stats, Blob, Channel, CloudStats, ColocStats, Comparison,
-    ImageStats, Params, Polarity, ProteinStats, Qc, RipleyPoint,
+    ImageStats, Params, Polarity, ProteinStats, Qc, RipleyPoint, Roi,
 };
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, RichText, ScrollArea, Sense, Ui};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,21 @@ struct Session {
     params: Option<Params>,
     blind: bool,
     group: String,
+    image_path: Option<String>,
+    #[serde(default)]
+    rois: Vec<Roi>,
+    #[serde(default)]
+    roi_exclude: bool,
+    #[serde(default)]
+    slice_um: String,
+    #[serde(default)]
+    flat_field: bool,
+    #[serde(default = "default_flat_radius")]
+    flat_radius: u32,
+}
+
+fn default_flat_radius() -> u32 {
+    40
 }
 const NOTE: &str = "analizez ist aus dem Fiji-Makro meiner Schwester entstanden. Ein Lichtmikroskop zeigt Fetttröpfchen und Partikel, keine einzelnen Moleküle. Alle Berechnungen laufen lokal, die Bilder bleiben auf diesem Gerät.";
 
@@ -34,6 +49,7 @@ const NOTE: &str = "analizez ist aus dem Fiji-Makro meiner Schwester entstanden.
 enum Tab {
     Analyse,
     Ki,
+    Qc,
 }
 
 pub struct App {
@@ -66,16 +82,25 @@ pub struct App {
     coloc: Option<ColocStats>,
     batch: Option<batch::BatchHandle>,
     batch_message: String,
-    roi_enabled: bool,
-    roi_x: String,
-    roi_y: String,
-    roi_w: String,
-    roi_h: String,
+    batch_folder: String,
+    roi_exclude: bool,
+    flat_field: bool,
+    flat_radius: u32,
+    flat_preview: Option<(egui::TextureHandle, egui::TextureHandle)>,
+    flat_candidate: Option<image::RgbaImage>,
+    slice_input: String,
     blind: bool,
     group: String,
     group_a_text: String,
     group_b_text: String,
     comparison: Option<Comparison>,
+    fiji_table: Option<analizez_core::FijiTable>,
+    fiji_area_col: usize,
+    fiji_diam_col: usize,
+    fiji_group_col: Option<usize>,
+    fiji_name: String,
+    batch_items: Vec<batch::BatchImage>,
+    qc_only_problems: bool,
     undo_params: Option<Params>,
 }
 
@@ -92,6 +117,9 @@ impl App {
             .and_then(|storage| storage.get_string(SESSION_KEY))
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
+        let saved_path = session.image_path.clone();
+        let saved_rois = session.rois.clone();
+        let saved_params = session.params.clone();
         let mut app = Self {
             tab: Tab::Analyse,
             dark,
@@ -122,11 +150,13 @@ impl App {
             coloc: None,
             batch: None,
             batch_message: String::new(),
-            roi_enabled: false,
-            roi_x: "0".to_string(),
-            roi_y: "0".to_string(),
-            roi_w: String::new(),
-            roi_h: String::new(),
+            batch_folder: String::new(),
+            roi_exclude: session.roi_exclude,
+            flat_field: session.flat_field,
+            flat_radius: session.flat_radius.max(1),
+            flat_preview: None,
+            flat_candidate: None,
+            slice_input: session.slice_um,
             blind: session.blind,
             group: if session.group.is_empty() {
                 "A".to_string()
@@ -136,9 +166,40 @@ impl App {
             group_a_text: String::new(),
             group_b_text: String::new(),
             comparison: None,
+            fiji_table: None,
+            fiji_area_col: 0,
+            fiji_diam_col: 0,
+            fiji_group_col: None,
+            fiji_name: String::new(),
+            batch_items: Vec::new(),
+            qc_only_problems: false,
             undo_params: None,
         };
         app.apply_theme(&cc.egui_ctx);
+        if let Some(path) = saved_path {
+            let path = PathBuf::from(path);
+            if path.exists() {
+                app.load_path(&cc.egui_ctx, &path);
+                if let Some(params) = saved_params {
+                    app.params = params;
+                    app.set_size_fields();
+                }
+                if let Some(image) = &mut app.image {
+                    image.rois = saved_rois;
+                    image.roi_areas = image
+                        .rois
+                        .iter()
+                        .map(|roi| roi.area_px(image.original.0, image.original.1))
+                        .collect();
+                }
+                app.run_analysis(&cc.egui_ctx);
+                app.status = if app.image.as_ref().is_some_and(|image| !image.rois.is_empty()) {
+                    "Sitzung wiederhergestellt: Bild und ROIs geladen.".to_string()
+                } else {
+                    "Sitzung wiederhergestellt: Bild und Einstellungen geladen.".to_string()
+                };
+            }
+        }
         app.update.start(alpha(), &cc.egui_ctx);
         app
     }
@@ -194,6 +255,7 @@ impl App {
                     ui.add_space(20.0);
                     ui.selectable_value(&mut self.tab, Tab::Analyse, "Analyse");
                     ui.selectable_value(&mut self.tab, Tab::Ki, "KI");
+                    ui.selectable_value(&mut self.tab, Tab::Qc, "Stapel-QC");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .button(if self.dark { "☀" } else { "☾" })
@@ -414,33 +476,206 @@ impl App {
 
                         ui.separator();
                         section_title(ui, "ROI");
-                        ui.checkbox(&mut self.roi_enabled, "Nur im Ausschnitt messen");
+                        let tool = self.image.as_ref().and_then(|image| image.roi_tool);
                         ui.horizontal(|ui| {
-                            ui.label("X");
-                            ui.add(egui::TextEdit::singleline(&mut self.roi_x).desired_width(48.0));
-                            ui.label("Y");
-                            ui.add(egui::TextEdit::singleline(&mut self.roi_y).desired_width(48.0));
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Breite");
-                            ui.add(egui::TextEdit::singleline(&mut self.roi_w).desired_width(48.0));
-                            ui.label("Höhe");
-                            ui.add(egui::TextEdit::singleline(&mut self.roi_h).desired_width(48.0));
-                        });
-                        ui.horizontal(|ui| {
-                            if ui.button("Ausschnitt anwenden").clicked() {
-                                self.apply_roi(ctx);
-                            }
-                            if ui.button("ROI löschen").clicked() {
-                                self.roi_enabled = false;
+                            if ui
+                                .selectable_label(tool == Some(RoiTool::Rect), "Rechteck")
+                                .clicked()
+                            {
                                 if let Some(image) = &mut self.image {
-                                    image.roi_rect = None;
+                                    image.roi_tool = Some(RoiTool::Rect);
+                                }
+                            }
+                            if ui
+                                .selectable_label(tool == Some(RoiTool::Ellipse), "Ellipse")
+                                .clicked()
+                            {
+                                if let Some(image) = &mut self.image {
+                                    image.roi_tool = Some(RoiTool::Ellipse);
+                                }
+                            }
+                            if ui
+                                .selectable_label(tool == Some(RoiTool::Freehand), "Freihand")
+                                .clicked()
+                            {
+                                if let Some(image) = &mut self.image {
+                                    image.roi_tool = Some(RoiTool::Freehand);
+                                    image.roi_freehand_clear();
+                                }
+                            }
+                        });
+                        if tool.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.roi_exclude, "Als Ausschlussfläche");
+                                if let Some(image) = &mut self.image {
+                                    image.roi_exclude = self.roi_exclude;
+                                    if ui.button("Fertig").clicked() {
+                                        image.roi_tool = None;
+                                        image.roi_freehand_clear();
+                                    }
+                                }
+                            });
+                            ui.label(
+                                RichText::new(if tool == Some(RoiTool::Freehand) {
+                                    "Klicken setzt Punkte, Doppelklick schließt das Polygon."
+                                } else {
+                                    "Im Bild aufziehen. Mehrere Regionen sind möglich."
+                                })
+                                .small()
+                                .weak(),
+                            );
+                        }
+                        let mut delete: Option<usize> = None;
+                        let mut select: Option<usize> = None;
+                        let mut restore = false;
+                        let mut clear = false;
+                        if let Some(image) = &self.image {
+                            if image.rois.is_empty() {
+                                ui.label(RichText::new("Keine Region gesetzt.").small().weak());
+                            }
+                            ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
+                                for (index, roi) in image.rois.iter().enumerate() {
+                                    let area = image.roi_areas.get(index).copied().unwrap_or(0);
+                                    let text = format!(
+                                        "{} {} · {} px²",
+                                        index + 1,
+                                        roi_kind(&roi.shape),
+                                        area
+                                    );
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .selectable_label(image.selected_roi == Some(index), text)
+                                            .clicked()
+                                        {
+                                            select = Some(index);
+                                        }
+                                        if ui.small_button("×").on_hover_text("Region löschen").clicked() {
+                                            delete = Some(index);
+                                        }
+                                        if roi.exclude {
+                                            ui.colored_label(Color32::from_rgb(200, 90, 80), "Loch");
+                                        }
+                                    });
+                                }
+                            });
+                            restore = !image.deleted_rois.is_empty();
+                            clear = !image.rois.is_empty();
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Region wiederherstellen").clicked() && restore {
+                                if let Some(image) = &mut self.image {
+                                    if let Some(roi) = image.deleted_rois.pop() {
+                                        let area = roi.area_px(image.original.0, image.original.1);
+                                        image.roi_areas.push(area);
+                                        image.rois.push(roi);
+                                        image.selected_roi = Some(image.rois.len() - 1);
+                                    }
+                                }
+                                self.run_analysis(ctx);
+                            }
+                            if ui.button("Alle löschen").clicked() && clear {
+                                if let Some(image) = &mut self.image {
+                                    image.deleted_rois.append(&mut image.rois);
+                                    image.roi_areas.clear();
+                                    image.selected_roi = None;
                                 }
                                 self.run_analysis(ctx);
                             }
                         });
-                        if ui.button("ROI-Maske als PNG").clicked() {
-                            self.export_roi_mask();
+                        if let (Some(index), Some(image)) = (select, self.image.as_mut()) {
+                            image.selected_roi = Some(index);
+                        }
+                        if let Some(index) = delete {
+                            if let Some(image) = &mut self.image {
+                                if index < image.rois.len() {
+                                    image.deleted_rois.push(image.rois.remove(index));
+                                }
+                                if index < image.roi_areas.len() {
+                                    image.roi_areas.remove(index);
+                                }
+                                image.selected_roi = None;
+                            }
+                            self.run_analysis(ctx);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Maske PNG").clicked() {
+                                self.export_roi_mask(false);
+                            }
+                            if ui.button("Maske TIFF").clicked() {
+                                self.export_roi_mask(true);
+                            }
+                            if ui.button("ROIs als ZIP").clicked() {
+                                self.export_roi_zip();
+                            }
+                        });
+
+                        ui.separator();
+                        section_title(ui, "FLAT-FIELD");
+                        let mut flat = self.flat_field;
+                        if ui
+                            .checkbox(&mut flat, "Hintergrund beleuchten (Flat-Field)")
+                            .changed()
+                        {
+                            self.flat_field = flat;
+                            if flat {
+                                self.open_flat_preview(ctx);
+                            } else {
+                                self.restore_flat(ctx);
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Radius");
+                            ui.add(
+                                egui::DragValue::new(&mut self.flat_radius)
+                                    .range(1..=500)
+                                    .suffix(" px"),
+                            );
+                            if ui.button("Vorschau vorher/nachher").clicked() {
+                                self.open_flat_preview(ctx);
+                            }
+                        });
+
+                        ui.separator();
+                        section_title(ui, "VOLUMEN (Z-STAPEL)");
+                        ui.label(
+                            RichText::new(format!("Ebenen in der Datei: {}", self.pages))
+                                .small()
+                                .weak(),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Schichtdicke");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.slice_input)
+                                    .desired_width(64.0)
+                                    .hint_text("µm"),
+                            );
+                            if let Some(slice) = self
+                                .image
+                                .as_ref()
+                                .and_then(|image| image.meta.as_ref())
+                                .and_then(|meta| meta.slice_um)
+                            {
+                                if ui.small_button("aus Metadaten").clicked() {
+                                    self.slice_input = fmt_input(slice);
+                                }
+                            }
+                        });
+                        if let Some(image) = &self.image {
+                            if let Some(result) = &image.result {
+                                let slice = parse_number(&self.slice_input);
+                                if slice > 0.0 && image.scale_file.is_some() {
+                                    let area: f32 = result.blobs.iter().map(|blob| blob.area).sum();
+                                    let area_um2 = area * image.factor() * image.factor();
+                                    let volume = area_um2 * slice;
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{:.1} µm² × {:.2} µm = {:.1} µm³",
+                                            area_um2, slice, volume
+                                        ))
+                                        .small(),
+                                    );
+                                }
+                            }
                         }
 
                         ui.separator();
@@ -638,7 +873,9 @@ impl App {
 
     fn central_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            if self.image.is_none() {
+            if self.tab == Tab::Qc {
+                self.qc_overview_ui(ui, ctx);
+            } else if self.image.is_none() {
                 self.empty_state(ui, ctx);
             } else {
                 match self.tab {
@@ -648,9 +885,108 @@ impl App {
                             .show(ui, |ui| self.analyse_ui(ui));
                     }
                     Tab::Ki => self.ki_ui(ui),
+                    Tab::Qc => {}
                 }
             }
         });
+    }
+
+    fn qc_overview_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("QC-Übersicht").size(20.0).strong());
+            if !self.batch_items.is_empty() {
+                let red = self.batch_items.iter().filter(|item| item.grade >= 2).count();
+                let yellow = self
+                    .batch_items
+                    .iter()
+                    .filter(|item| item.grade == 1)
+                    .count();
+                ui.label(
+                    RichText::new(format!(
+                        "{} Bilder · {} rot · {} gelb",
+                        self.batch_items.len(),
+                        red,
+                        yellow
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+        });
+        ui.label(
+            RichText::new("Ampel pro Bild. Klick auf den Namen öffnet das Bild.")
+                .small()
+                .weak(),
+        );
+        if self.batch_items.is_empty() {
+            ui.add_space(12.0);
+            ui.label("Noch keine Stapelauswertung. Links unter Stapelverarbeitung einen Ordner starten.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.qc_only_problems, "Nur problematische Bilder");
+            if ui.button("Alle anzeigen").clicked() {
+                self.qc_only_problems = false;
+            }
+        });
+        ui.separator();
+        let mut open: Option<PathBuf> = None;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("qc-overview-grid")
+                .striped(true)
+                .num_columns(5)
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Ampel").strong());
+                    ui.label(RichText::new("Bild").strong());
+                    ui.label(RichText::new("Objekte").strong());
+                    ui.label(RichText::new("Grund / Warnung").strong());
+                    ui.label(RichText::new("Ordner").strong());
+                    ui.end_row();
+                    for item in &self.batch_items {
+                        if self.qc_only_problems && item.grade == 0 {
+                            continue;
+                        }
+                        let color = match item.grade {
+                            0 => Color32::from_rgb(46, 190, 120),
+                            1 => Color32::from_rgb(235, 185, 60),
+                            _ => Color32::from_rgb(228, 88, 76),
+                        };
+                        let (dot, response) =
+                            ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 6.0, color);
+                        response.on_hover_text(&item.grade_label);
+                        if ui.link(&item.name).clicked() {
+                            open = Some(item.path.clone());
+                        }
+                        ui.label(item.objects.to_string());
+                        ui.label(
+                            RichText::new(if item.grade >= 2 {
+                                format!("rot: {}", item.reason)
+                            } else {
+                                item.reason.clone()
+                            })
+                            .small(),
+                        );
+                        ui.label(
+                            RichText::new(
+                                item.path
+                                    .parent()
+                                    .and_then(|path| path.file_name())
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("–"),
+                            )
+                            .small()
+                            .weak(),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+        if let Some(path) = open {
+            self.load_path(ctx, &path);
+            self.tab = Tab::Analyse;
+        }
     }
 
     fn ai_panel(&mut self, ctx: &egui::Context) {
@@ -738,6 +1074,40 @@ impl App {
             }
         }
 
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ROI-Werkzeug").small().strong());
+            if ui
+                .selectable_label(image.roi_tool == Some(RoiTool::Rect), "Rechteck")
+                .clicked()
+            {
+                image.roi_tool = Some(RoiTool::Rect);
+            }
+            if ui
+                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), "Ellipse")
+                .clicked()
+            {
+                image.roi_tool = Some(RoiTool::Ellipse);
+            }
+            if ui
+                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), "Freihand")
+                .clicked()
+            {
+                image.roi_tool = Some(RoiTool::Freehand);
+                image.roi_freehand_clear();
+            }
+            if image.roi_tool.is_some() {
+                ui.checkbox(&mut image.roi_exclude, "Ausschluss");
+                if ui.button("Fertig").clicked() {
+                    image.roi_tool = None;
+                    image.roi_freehand_clear();
+                }
+            }
+            ui.label(
+                RichText::new(format!("{} Region(en)", image.rois.len()))
+                    .small()
+                    .weak(),
+            );
+        });
         image.stage(
             ui,
             &result.blobs,
@@ -857,6 +1227,25 @@ impl App {
                     }
                 }
             }
+            if ui.button("GraphPad/Prism CSV").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_file_name(format!("{base}_prism.csv"))
+                    .add_filter("CSV-Tabelle", &["csv"])
+                    .save_file()
+                {
+                    match export::prism_csv(
+                        &path,
+                        &image.name,
+                        &self.group,
+                        &result.blobs,
+                        factor,
+                        unit,
+                    ) {
+                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
+                        Err(error) => self.status = error,
+                    }
+                }
+            }
             if ui.button("Bild als PNG").clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name(format!("{base}_messung.png"))
@@ -876,6 +1265,48 @@ impl App {
                     .save_file()
                 {
                     let methods = analizez_core::methods_text(&params, image.scale_file, result.blobs.len());
+                    let a_values = parse_values(&self.group_a_text);
+                    let b_values = parse_values(&self.group_b_text);
+                    let comparison = if a_values.len() >= 2 && b_values.len() >= 2 {
+                        Some(analizez_core::compare_groups(&a_values, &b_values))
+                    } else {
+                        self.comparison.clone()
+                    };
+                    let boxplot = if comparison.is_some() {
+                        analizez_core::boxplot_image(&a_values, &b_values, "A", "B").ok()
+                    } else {
+                        None
+                    };
+                    let intensity = if params.channel == Channel::Luma {
+                        image.intensity.as_deref()
+                    } else {
+                        None
+                    };
+                    let repeat = analizez_core::analyze_with_intensity(
+                        &image.image,
+                        intensity,
+                        &params,
+                    )
+                    .ok()
+                    .map(|second| analizez_core::compare(&result, &second));
+                    let slice = parse_number(&self.slice_input);
+                    let volume = if slice > 0.0 && image.scale_file.is_some() {
+                        let area: f32 = result.blobs.iter().map(|blob| blob.area).sum();
+                        let area_um2 = area * image.factor() * image.factor();
+                        Some((area_um2, self.pages.max(1), area_um2 * slice))
+                    } else {
+                        None
+                    };
+                    let extras = report::ReportExtras {
+                        comparison,
+                        label_a: "A".to_string(),
+                        label_b: "B".to_string(),
+                        repeat,
+                        fingerprint: Some(analizez_core::fingerprint(&params, image.scale_file)),
+                        volume,
+                        flat_field: self.flat_field,
+                        boxplot,
+                    };
                     match report::pdf(
                         &path,
                         &image.name,
@@ -886,6 +1317,7 @@ impl App {
                         factor,
                         image.qc.as_ref(),
                         &methods,
+                        &extras,
                     ) {
                         Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
                         Err(error) => self.status = error,
@@ -932,6 +1364,40 @@ impl App {
             .as_ref()
             .map(|result| result.blobs.clone())
             .unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ROI-Werkzeug").small().strong());
+            if ui
+                .selectable_label(image.roi_tool == Some(RoiTool::Rect), "Rechteck")
+                .clicked()
+            {
+                image.roi_tool = Some(RoiTool::Rect);
+            }
+            if ui
+                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), "Ellipse")
+                .clicked()
+            {
+                image.roi_tool = Some(RoiTool::Ellipse);
+            }
+            if ui
+                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), "Freihand")
+                .clicked()
+            {
+                image.roi_tool = Some(RoiTool::Freehand);
+                image.roi_freehand_clear();
+            }
+            if image.roi_tool.is_some() {
+                ui.checkbox(&mut image.roi_exclude, "Ausschluss");
+                if ui.button("Fertig").clicked() {
+                    image.roi_tool = None;
+                    image.roi_freehand_clear();
+                }
+            }
+            ui.label(
+                RichText::new(format!("{} Region(en)", image.rois.len()))
+                    .small()
+                    .weak(),
+            );
+        });
         image.stage(
             ui,
             &blobs,
@@ -961,31 +1427,11 @@ impl App {
         } else {
             None
         };
-        let roi = if self.roi_enabled {
-            let (w, h) = image.image.dimensions();
-            let x = parse_number(&self.roi_x);
-            let y = parse_number(&self.roi_y);
-            let rw = parse_number(&self.roi_w);
-            let rh = parse_number(&self.roi_h);
-            if rw > 0.0 && rh > 0.0 {
-                Some(analizez_core::rasterize(
-                    &[analizez_core::Roi {
-                        shape: analizez_core::Shape::Rect {
-                            x0: x,
-                            y0: y,
-                            x1: x + rw,
-                            y1: y + rh,
-                        },
-                        exclude: false,
-                    }],
-                    w,
-                    h,
-                ))
-            } else {
-                None
-            }
-        } else {
+        let roi = if image.rois.is_empty() {
             None
+        } else {
+            let (w, h) = image.image.dimensions();
+            Some(analizez_core::rasterize(&image.rois, w, h))
         };
         let analysis = match &roi {
             Some(mask) => analizez_core::analyze_with_roi(&image.image, intensity, &self.params, mask),
@@ -1191,12 +1637,24 @@ impl App {
                     handle.cancel();
                 }
             }
-        } else if ui
-            .button("Ganzen Ordner auswerten …")
-            .on_hover_text("Alle Bilder im Ordner mit den aktuellen Einstellungen messen")
-            .clicked()
-        {
-            self.start_batch();
+        } else {
+            if ui
+                .button("Ganzen Ordner auswerten …")
+                .on_hover_text("Alle Bilder im Ordner mit den aktuellen Einstellungen messen")
+                .clicked()
+            {
+                self.start_batch();
+            }
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.batch_folder)
+                        .desired_width(180.0)
+                        .hint_text("oder Ordnerpfad"),
+                );
+                if ui.button("Start").clicked() && !self.batch_folder.trim().is_empty() {
+                    self.start_batch_path(PathBuf::from(self.batch_folder.trim()));
+                }
+            });
         }
         if !self.batch_message.is_empty() {
             ui.label(RichText::new(&self.batch_message).small().weak());
@@ -1207,6 +1665,10 @@ impl App {
         let Some(folder) = rfd::FileDialog::new().pick_folder() else {
             return;
         };
+        self.start_batch_path(folder);
+    }
+
+    fn start_batch_path(&mut self, folder: PathBuf) {
         let protocol = self.current_protocol();
         match batch::start(&folder, protocol) {
             Ok(handle) => {
@@ -1272,7 +1734,7 @@ impl App {
                 }
             }
         });
-        if ui.button("Fiji-CSV vergleichen …").clicked() {
+        if ui.button("Fiji-CSV laden …").clicked() {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("CSV", &["csv", "txt"])
                 .pick_file()
@@ -1282,22 +1744,150 @@ impl App {
                     .and_then(|text| analizez_core::fiji_csv::parse(&text))
                 {
                     Ok(table) => {
-                        let own = self
-                            .image
-                            .as_ref()
-                            .and_then(|image| image.result.as_ref())
-                            .map(|result| result.blobs.len())
-                            .unwrap_or(0);
-                        self.status = format!(
-                            "Fiji: {} Objekte, {} Durchmesser · analizez: {} Objekte",
-                            table.areas.len().max(table.diameters.len()),
-                            table.diameters.len(),
-                            own
+                        self.fiji_area_col = pick_column(&table.header, &["area", "fläche", "flaeche"], 0);
+                        self.fiji_diam_col = pick_column(
+                            &table.header,
+                            &["diam", "d_eq", "equivalent", "feret"],
+                            self.fiji_area_col,
                         );
+                        self.fiji_group_col = find_column(&table.header, &["group", "gruppe"]);
+                        self.fiji_name = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("Fiji-CSV")
+                            .to_string();
+                        self.status = format!(
+                            "Fiji-CSV: {} Zeilen, {} Spalten. Spalten unten zuordnen.",
+                            table.rows.len(),
+                            table.header.len()
+                        );
+                        self.fiji_table = Some(table);
                     }
                     Err(error) => self.status = error,
                 }
             }
+        }
+        if let Some(table) = self.fiji_table.clone() {
+            ui.collapsing(format!("Fiji-Tabelle: {}", self.fiji_name), |ui| {
+                let width = table.header.len().max(1);
+                ScrollArea::both().max_height(190.0).show(ui, |ui| {
+                    egui::Grid::new("fiji-table-grid")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for header in &table.header {
+                                ui.label(RichText::new(header).small().strong());
+                            }
+                            ui.end_row();
+                            for row in table.rows.iter().take(40) {
+                                for index in 0..width {
+                                    ui.label(
+                                        RichText::new(row.get(index).map(String::as_str).unwrap_or(""))
+                                            .small()
+                                            .monospace(),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Fläche");
+                    egui::ComboBox::from_id_salt("fiji-area-column")
+                        .selected_text(
+                            table
+                                .header
+                                .get(self.fiji_area_col)
+                                .map(String::as_str)
+                                .unwrap_or("—"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (index, header) in table.header.iter().enumerate() {
+                                ui.selectable_value(&mut self.fiji_area_col, index, header);
+                            }
+                        });
+                    ui.label("D_eq");
+                    egui::ComboBox::from_id_salt("fiji-diam-column")
+                        .selected_text(
+                            table
+                                .header
+                                .get(self.fiji_diam_col)
+                                .map(String::as_str)
+                                .unwrap_or("—"),
+                        )
+                        .show_ui(ui, |ui| {
+                            for (index, header) in table.header.iter().enumerate() {
+                                ui.selectable_value(&mut self.fiji_diam_col, index, header);
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Gruppe");
+                    egui::ComboBox::from_id_salt("fiji-group-column")
+                        .selected_text(
+                            self.fiji_group_col
+                                .and_then(|index| table.header.get(index))
+                                .map(String::as_str)
+                                .unwrap_or("keine"),
+                        )
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.fiji_group_col, None, "keine");
+                            for (index, header) in table.header.iter().enumerate() {
+                                ui.selectable_value(&mut self.fiji_group_col, Some(index), header);
+                            }
+                        });
+                });
+                let own = self.image.as_ref().and_then(|image| {
+                    let result = image.result.as_ref()?;
+                    let factor = image.factor();
+                    let d: Vec<f32> = result.blobs.iter().map(|blob| blob.d_eq * factor).collect();
+                    let area: Vec<f32> = result
+                        .blobs
+                        .iter()
+                        .map(|blob| blob.area * factor * factor)
+                        .collect();
+                    Some((analizez_core::stats::group(&d), analizez_core::stats::group(&area)))
+                });
+                let fiji_area = table.column_values(self.fiji_area_col);
+                let fiji_diam = table.column_values(self.fiji_diam_col);
+                egui::Grid::new("fiji-diff-grid")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label("Kennzahl");
+                        ui.label("analizez Median");
+                        ui.label("Fiji Median");
+                        ui.label("Abweichung");
+                        ui.end_row();
+                        ui.label("D_eq");
+                        if let Some((d, _)) = &own {
+                            let fiji = median(&fiji_diam);
+                            ui.label(fmt_de(d.median, 3));
+                            ui.label(fmt_de(fiji, 3));
+                            ui.label(format!("{:+.3} ({:+.1} %)", fiji - d.median, relative(fiji, d.median)));
+                        } else {
+                            ui.label("—");
+                            ui.label(fmt_de(median(&fiji_diam), 3));
+                            ui.label("kein eigenes Ergebnis");
+                        }
+                        ui.end_row();
+                        ui.label("Fläche");
+                        if let Some((_, area)) = &own {
+                            let fiji = median(&fiji_area);
+                            ui.label(fmt_de(area.median, 1));
+                            ui.label(fmt_de(fiji, 1));
+                            ui.label(format!("{:+.1} ({:+.1} %)", fiji - area.median, relative(fiji, area.median)));
+                        } else {
+                            ui.label("—");
+                            ui.label(fmt_de(median(&fiji_area), 1));
+                            ui.label("kein eigenes Ergebnis");
+                        }
+                        ui.end_row();
+                    });
+                ui.label(
+                    RichText::new("Fiji-Mittelwerte werden nicht automatisch umgerechnet. Maßstab und Einheit prüfen.")
+                        .small()
+                        .weak(),
+                );
+            });
         }
         ui.collapsing("Gruppenvergleich", |ui| {
             ui.label(RichText::new("Werte je Gruppe, getrennt durch Komma oder Leerzeichen.").small().weak());
@@ -1415,6 +2005,7 @@ impl App {
             image,
             intensity,
             texture,
+            pre_flat: None,
             name,
             original: (original_w, original_h),
             preview_scale,
@@ -1425,7 +2016,15 @@ impl App {
             result: None,
             cloud: None,
             qc: None,
-            roi_rect: None,
+            rois: Vec::new(),
+            roi_areas: Vec::new(),
+            deleted_rois: Vec::new(),
+            roi_tool: None,
+            roi_exclude: self.roi_exclude,
+            selected_roi: None,
+            roi_dirty: false,
+            roi_draft: None,
+            roi_freehand: Vec::new(),
             mask_tex: None,
             cloud_tex: None,
             selected: None,
@@ -1509,6 +2108,7 @@ impl App {
         );
         self.image = Some(ImageState {
             image: rgba,
+            pre_flat: None,
             intensity: None,
             texture,
             name: "Beispielbild".to_string(),
@@ -1521,7 +2121,15 @@ impl App {
             result: None,
             cloud: None,
             qc: None,
-            roi_rect: None,
+            rois: Vec::new(),
+            roi_areas: Vec::new(),
+            deleted_rois: Vec::new(),
+            roi_tool: None,
+            roi_exclude: self.roi_exclude,
+            selected_roi: None,
+            roi_dirty: false,
+            roi_draft: None,
+            roi_freehand: Vec::new(),
             mask_tex: None,
             cloud_tex: None,
             selected: None,
@@ -1665,57 +2273,170 @@ impl App {
         }
     }
 
-    fn apply_roi(&mut self, ctx: &egui::Context) {
-        let x = parse_number(&self.roi_x);
-        let y = parse_number(&self.roi_y);
-        let w = parse_number(&self.roi_w);
-        let h = parse_number(&self.roi_h);
-        if !(w > 0.0 && h > 0.0) {
-            self.status = "Bitte Breite und Höhe des Ausschnitts eintragen.".to_string();
-            return;
-        }
-        self.roi_enabled = true;
-        if let Some(image) = &mut self.image {
-            image.roi_rect = Some([x, y, w, h]);
-        }
-        self.run_analysis(ctx);
-    }
-
-    fn export_roi_mask(&mut self) {
+    fn export_roi_mask(&mut self, tiff: bool) {
         let Some(image) = &self.image else {
+            self.status = "Bitte zuerst ein Bild laden.".to_string();
             return;
         };
+        if image.rois.is_empty() {
+            self.status = "Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.".to_string();
+            return;
+        }
         let (w, h) = image.image.dimensions();
-        let mask = match image.roi_rect {
-            Some(roi) => analizez_core::rasterize(
-                &[analizez_core::Roi {
-                    shape: analizez_core::Shape::Rect {
-                        x0: roi[0],
-                        y0: roi[1],
-                        x1: roi[0] + roi[2],
-                        y1: roi[1] + roi[3],
-                    },
-                    exclude: false,
-                }],
-                w,
-                h,
-            ),
-            None => vec![255u8; w as usize * h as usize],
+        let mask = analizez_core::rasterize(&image.rois, w, h);
+        let default_name = if tiff {
+            "analizez_roi_maske.tif"
+        } else {
+            "analizez_roi_maske.png"
         };
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("analizez_roi_maske.png")
-            .add_filter("PNG", &["png"])
-            .add_filter("TIFF", &["tif", "tiff"])
-            .save_file()
-        else {
+        let mut dialog = rfd::FileDialog::new().set_file_name(default_name);
+        dialog = if tiff {
+            dialog.add_filter("TIFF", &["tif", "tiff"])
+        } else {
+            dialog.add_filter("PNG", &["png"])
+        };
+        let Some(path) = dialog.save_file() else {
             return;
         };
         let buffer = image::GrayImage::from_fn(w, h, |x, y| {
             image::Luma([mask[y as usize * w as usize + x as usize] * 255])
         });
         match buffer.save(&path) {
-            Ok(()) => self.status = format!("ROI-Maske: {}", path.display()),
+            Ok(()) => self.status = format!("ROI-Maske ({}): {}", if tiff { "TIFF" } else { "PNG" }, path.display()),
             Err(error) => self.status = format!("Maske speichern fehlgeschlagen: {error}"),
+        }
+    }
+
+    fn export_roi_zip(&mut self) {
+        let Some(image) = &self.image else {
+            self.status = "Bitte zuerst ein Bild laden.".to_string();
+            return;
+        };
+        if image.rois.is_empty() {
+            self.status = "Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.".to_string();
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("analizez_rois.zip")
+            .add_filter("ZIP", &["zip"])
+            .save_file()
+        else {
+            return;
+        };
+        let (w, h) = image.image.dimensions();
+        let zip = analizez_core::imagej_roi_zip(w, h, &image.rois, &image.name);
+        match std::fs::write(&path, zip) {
+            Ok(()) => self.status = format!("{} ROIs als ImageJ-ZIP: {}", image.rois.len(), path.display()),
+            Err(error) => self.status = format!("ROI-ZIP speichern fehlgeschlagen: {error}"),
+        }
+    }
+
+    fn open_flat_preview(&mut self, ctx: &egui::Context) {
+        let Some(image) = &self.image else {
+            self.status = "Bitte zuerst ein Bild laden.".to_string();
+            return;
+        };
+        let source = image.pre_flat.clone().unwrap_or_else(|| image.image.clone());
+        let corrected = match analizez_core::flat_field(&source, self.flat_radius.max(1)) {
+            Ok(corrected) => corrected,
+            Err(error) => {
+                self.status = error;
+                return;
+            }
+        };
+        let before_tex = ctx.load_texture(
+            "flat-before",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [source.width() as usize, source.height() as usize],
+                source.as_raw(),
+            ),
+            egui::TextureOptions::LINEAR,
+        );
+        let (after_tex, _) = preview_texture(ctx, &corrected);
+        self.flat_candidate = Some(corrected);
+        self.flat_preview = Some((before_tex, after_tex));
+    }
+
+    fn apply_flat(&mut self, ctx: &egui::Context) {
+        let Some(corrected) = self.flat_candidate.take() else {
+            return;
+        };
+        let Some(image) = &mut self.image else {
+            return;
+        };
+        if image.pre_flat.is_none() {
+            image.pre_flat = Some(image.image.clone());
+        }
+        let (texture, _) = preview_texture(ctx, &corrected);
+        image.image = corrected;
+        image.texture = texture;
+        image.result = None;
+        self.flat_field = true;
+        self.run_analysis(ctx);
+        self.status = format!("Flat-Field angewendet (Radius {} px).", self.flat_radius);
+    }
+
+    fn restore_flat(&mut self, ctx: &egui::Context) {
+        let Some(image) = &mut self.image else {
+            return;
+        };
+        let Some(original) = image.pre_flat.take() else {
+            return;
+        };
+        let (texture, _) = preview_texture(ctx, &original);
+        image.image = original;
+        image.texture = texture;
+        image.result = None;
+        self.flat_field = false;
+        self.run_analysis(ctx);
+        self.status = "Flat-Field aus: Originalbild wiederhergestellt.".to_string();
+    }
+
+    fn flat_preview_window(&mut self, ctx: &egui::Context) {
+        let Some((before, after)) = &self.flat_preview else {
+            return;
+        };
+        let mut apply = false;
+        let mut close = false;
+        egui::Window::new("Flat-Field: vorher / nachher")
+            .collapsible(false)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Links Original, rechts mit Hintergrundausgleich.")
+                        .small()
+                        .weak(),
+                );
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label("Vorher");
+                        let size = egui::vec2(320.0, 220.0);
+                        ui.add(egui::Image::new(before).fit_to_exact_size(size));
+                    });
+                    ui.vertical(|ui| {
+                        ui.label("Nachher");
+                        let size = egui::vec2(320.0, 220.0);
+                        ui.add(egui::Image::new(after).fit_to_exact_size(size));
+                    });
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Übernehmen").clicked() {
+                        apply = true;
+                    }
+                    if ui.button("Abbrechen").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if apply {
+            self.apply_flat(ctx);
+            self.flat_preview = None;
+        } else if close {
+            self.flat_candidate = None;
+            self.flat_preview = None;
+            if self.image.as_ref().is_none_or(|image| image.pre_flat.is_none()) {
+                self.flat_field = false;
+            }
         }
     }
 
@@ -1807,6 +2528,9 @@ impl eframe::App for App {
             self.apply_theme(ctx);
         }
         self.update.poll();
+        if self.batch.as_ref().is_some_and(|handle| !handle.finished) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
 
         let mut batch_finished = None;
         if let Some(handle) = &mut self.batch {
@@ -1821,16 +2545,19 @@ impl eframe::App for App {
         if let Some(result) = batch_finished {
             self.batch = None;
             self.batch_message = match result {
-                Ok(summary) => format!(
-                    "Fertig: {} Bilder, {} Objekte{} · CSVs im Ordner",
-                    summary.images,
-                    summary.objects,
-                    if summary.failed.is_empty() {
-                        String::new()
-                    } else {
-                        format!(", {} Fehler", summary.failed.len())
-                    }
-                ),
+                Ok(summary) => {
+                    self.batch_items = summary.items.clone();
+                    format!(
+                        "Fertig: {} Bilder, {} Objekte{} · CSVs im Ordner",
+                        summary.images,
+                        summary.objects,
+                        if summary.failed.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {} Fehler", summary.failed.len())
+                        }
+                    )
+                }
                 Err(error) => format!("Stapel abgebrochen: {error}"),
             };
         }
@@ -1840,12 +2567,20 @@ impl eframe::App for App {
             self.load_path(ctx, &path);
         }
 
+        self.flat_preview_window(ctx);
         self.top_bar(ctx);
         match self.tab {
             Tab::Analyse => self.left_panel(ctx),
             Tab::Ki => self.ai_panel(ctx),
+            Tab::Qc => {}
         }
         self.central_panel(ctx);
+        if self.image.as_ref().is_some_and(|image| image.roi_dirty) {
+            if let Some(image) = &mut self.image {
+                image.roi_dirty = false;
+            }
+            self.run_analysis(ctx);
+        }
         if self.params != before_params {
             self.undo_params = Some(before_params);
         }
@@ -1872,10 +2607,31 @@ impl eframe::App for App {
             params: Some(self.params.clone()),
             blind: self.blind,
             group: self.group.clone(),
+            image_path: self
+                .source_path
+                .as_ref()
+                .map(|path| path.to_string_lossy().to_string()),
+            rois: self
+                .image
+                .as_ref()
+                .map(|image| image.rois.clone())
+                .unwrap_or_default(),
+            roi_exclude: self.roi_exclude,
+            slice_um: self.slice_input.clone(),
+            flat_field: self.flat_field,
+            flat_radius: self.flat_radius,
         };
         if let Ok(text) = serde_json::to_string(&session) {
             storage.set_string(SESSION_KEY, text);
         }
+    }
+}
+
+fn roi_kind(shape: &analizez_core::Shape) -> &'static str {
+    match shape {
+        analizez_core::Shape::Rect { .. } => "Rechteck",
+        analizez_core::Shape::Ellipse { .. } => "Ellipse",
+        analizez_core::Shape::Polygon(_) => "Polygon",
     }
 }
 
@@ -2275,6 +3031,38 @@ fn percentile(sorted: &[f32], fraction: f32) -> f32 {
         return sorted[lower];
     }
     sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower as f32)
+}
+
+fn find_column(header: &[String], needles: &[&str]) -> Option<usize> {
+    header.iter().position(|name| {
+        let lower = name.to_ascii_lowercase();
+        needles.iter().any(|needle| lower.contains(needle))
+    })
+}
+
+fn pick_column(header: &[String], needles: &[&str], fallback: usize) -> usize {
+    find_column(header, needles).unwrap_or(fallback)
+}
+
+fn median(values: &[f32]) -> f32 {
+    let mut values: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if values.is_empty() {
+        return f32::NAN;
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let middle = values.len() / 2;
+    if values.len() % 2 == 0 {
+        (values[middle - 1] + values[middle]) * 0.5
+    } else {
+        values[middle]
+    }
+}
+
+fn relative(value: f32, reference: f32) -> f32 {
+    if reference.abs() < 1e-9 {
+        return f32::NAN;
+    }
+    (value - reference) / reference * 100.0
 }
 
 fn fmt_de(value: f32, digits: usize) -> String {

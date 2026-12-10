@@ -20,6 +20,8 @@ pub struct Metadata {
     pub rows: Vec<(String, String)>,
     pub candidates: Vec<ScaleCandidate>,
     pub magnification: Option<f32>,
+    /// OME `PhysicalSizeZ`, converted to micrometres.
+    pub slice_um: Option<f32>,
 }
 
 pub fn read_metadata(path: &Path) -> Metadata {
@@ -97,6 +99,17 @@ fn read_ome(path: &Path, out: &mut Metadata) {
             out.rows.push(("OME-Maßstab".into(), message));
         }
     }
+    match parse_ome_slice(xml) {
+        Ok(Some(value)) => {
+            out.rows
+                .push(("OME-Schichtdicke".into(), format!("{value:.4} µm")));
+            out.slice_um = Some(value);
+        }
+        Ok(None) => {}
+        Err(message) => {
+            out.rows.push(("OME-Schichtdicke".into(), message));
+        }
+    }
 }
 
 /// Read `PhysicalSizeX/Y` from an OME-XML block. A missing or unknown unit is
@@ -124,18 +137,7 @@ pub fn parse_ome_scale(xml: &str) -> Result<Option<ScaleCandidate>, String> {
             )
         }
     };
-    let factor = match unit.trim().to_ascii_lowercase().as_str() {
-        "µm" | "μm" | "um" => 1.0f32,
-        "nm" => 0.001,
-        "mm" => 1000.0,
-        "m" => 1_000_000.0,
-        "inch" | "in" => 25_400.0,
-        other => {
-            return Err(format!(
-                "OME-Einheit „{other}“ ist unbekannt. Bitte µm pro Pixel von Hand setzen."
-            ))
-        }
-    };
+    let factor = unit_factor(&unit)?;
     let um_per_px = value * factor;
     if !(0.001..=200.0).contains(&um_per_px) {
         return Err(format!(
@@ -147,6 +149,41 @@ pub fn parse_ome_scale(xml: &str) -> Result<Option<ScaleCandidate>, String> {
         source: format!("OME: {value} {unit}/px"),
         high_confidence: true,
     }))
+}
+
+/// Read `PhysicalSizeZ` (slice thickness) from OME-XML. A missing unit is an
+/// error, never a silent micrometre value.
+pub fn parse_ome_slice(xml: &str) -> Result<Option<f32>, String> {
+    let value = match attribute(xml, "PhysicalSizeZ") {
+        Some(value) => value,
+        None => return Ok(None),
+    };
+    let value: f32 = value
+        .parse()
+        .map_err(|_| format!("OME-Schichtdicke ist keine Zahl: {value}"))?;
+    if !(value > 0.0) || !value.is_finite() {
+        return Err("OME-Schichtdicke ist ungültig.".to_string());
+    }
+    let unit = attribute(xml, "PhysicalSizeZUnit")
+        .ok_or_else(|| "OME-Schichtdicke ohne Einheit.".to_string())?;
+    let um = value * unit_factor(&unit)?;
+    if !(0.01..=1000.0).contains(&um) {
+        return Err(format!("OME-Schichtdicke {value} {unit} liegt außerhalb des erwarteten Bereichs."));
+    }
+    Ok(Some(um))
+}
+
+fn unit_factor(unit: &str) -> Result<f32, String> {
+    match unit.trim().to_ascii_lowercase().as_str() {
+        "µm" | "μm" | "um" => Ok(1.0),
+        "nm" => Ok(0.001),
+        "mm" => Ok(1000.0),
+        "m" => Ok(1_000_000.0),
+        "inch" | "in" => Ok(25_400.0),
+        other => Err(format!(
+            "OME-Einheit „{other}“ ist unbekannt. Bitte µm von Hand setzen."
+        )),
+    }
 }
 
 fn attribute(xml: &str, name: &str) -> Option<String> {
@@ -488,6 +525,18 @@ mod tests {
         let xml = r#"<OME><Pixels PhysicalSizeX="250" PhysicalSizeXUnit="nm"/></OME>"#;
         let candidate = parse_ome_scale(xml).unwrap().unwrap();
         assert!((candidate.um_per_px - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reads_ome_slice_thickness() {
+        let xml = r#"<OME><Pixels PhysicalSizeZ="1.5" PhysicalSizeZUnit="µm"/></OME>"#;
+        assert_eq!(parse_ome_slice(xml).unwrap(), Some(1.5));
+    }
+
+    #[test]
+    fn ome_slice_without_unit_is_an_error() {
+        let xml = r#"<OME><Pixels PhysicalSizeZ="1.5"/></OME>"#;
+        assert!(parse_ome_slice(xml).unwrap_err().contains("ohne Einheit"));
     }
 
     #[test]

@@ -1293,6 +1293,23 @@ mod tests {
     }
 
     #[test]
+    fn full_width_image_is_analyzed_without_downscale() {
+        let mut img = white(3200, 200);
+        circle(&mut img, 1600, 100, 15, [40, 40, 40, 255]);
+        let result = analyze(
+            &img,
+            &Params {
+                min_d: 2.0,
+                ..Default::default()
+            },
+        )
+        .expect("full width analysis");
+        assert_eq!(result.width, 3200);
+        assert_eq!(result.blobs.len(), 1);
+        assert!((result.blobs[0].cx - 1600.0).abs() < 2.0);
+    }
+
+    #[test]
     fn roi_keeps_only_objects_inside() {
         let mut img = white(200, 200);
         circle(&mut img, 60, 60, 8, [40, 40, 40, 255]);

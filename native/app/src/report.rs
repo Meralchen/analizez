@@ -1,9 +1,22 @@
 //! Short PDF report with the control image, settings and key numbers.
 
-use analizez_core::{Blob, ImageStats, Params, Qc};
+use analizez_core::{Blob, Comparison, ImageStats, Params, Qc, RepeatReport};
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Write;
 use std::path::Path;
+
+#[derive(Default)]
+pub struct ReportExtras {
+    pub comparison: Option<Comparison>,
+    pub label_a: String,
+    pub label_b: String,
+    pub repeat: Option<RepeatReport>,
+    pub fingerprint: Option<String>,
+    /// `(Fläche µm², Schichten, Volumen µm³)`.
+    pub volume: Option<(f32, usize, f32)>,
+    pub flat_field: bool,
+    pub boxplot: Option<RgbaImage>,
+}
 
 pub fn pdf(
     path: &Path,
@@ -15,6 +28,7 @@ pub fn pdf(
     factor: f32,
     qc: Option<&Qc>,
     methods: &str,
+    extras: &ReportExtras,
 ) -> Result<(), String> {
     let overlay = overlay(image, blobs);
     let scaled = fit(&overlay, 1000, 700);
@@ -24,6 +38,19 @@ pub fn pdf(
     encoder
         .encode_image(&image::DynamicImage::ImageRgb8(scaled))
         .map_err(|error| format!("JPEG für PDF fehlgeschlagen: {error}"))?;
+    let boxplot_jpeg = match &extras.boxplot {
+        Some(boxplot) => {
+            let scaled = fit_rgba(boxplot, 900, 560);
+            let (bw, bh) = scaled.dimensions();
+            let mut jpeg = Vec::new();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 88);
+            encoder
+                .encode_image(&image::DynamicImage::ImageRgba8(scaled))
+                .map_err(|error| format!("Boxplot für PDF fehlgeschlagen: {error}"))?;
+            Some((jpeg, bw, bh))
+        }
+        None => None,
+    };
 
     let mut lines: Vec<String> = Vec::new();
     lines.push("analizez – Auswertungsbericht".to_string());
@@ -79,6 +106,47 @@ pub fn pdf(
             }
         ));
     }
+    if extras.flat_field {
+        lines.push("Flat-Field: Hintergrundausgleich vor der Messung angewendet.".to_string());
+    }
+    if let Some((area, slices, volume)) = extras.volume {
+        let thickness = if area > 0.0 {
+            volume / (area * slices as f32)
+        } else {
+            0.0
+        };
+        lines.push(format!(
+            "Volumen: Fläche {:.1} µm² × {} Schichten × {:.2} µm = {:.1} µm³",
+            area, slices, thickness, volume
+        ));
+    }
+    if let Some(repeat) = &extras.repeat {
+        lines.push(format!(
+            "Wiederholung: {} / {} Objekte | max. Verschiebung {:.3} px | {}",
+            repeat.count_a,
+            repeat.count_b,
+            repeat.max_center_shift,
+            if repeat.identical { "identisch" } else { "abweichend" }
+        ));
+        if let Some(fingerprint) = &extras.fingerprint {
+            lines.push(format!("Prüfsumme: {fingerprint}"));
+        }
+    }
+    if let Some(comparison) = &extras.comparison {
+        lines.push(format!(
+            "Gruppe {}: n={} Median {:.2} | Gruppe {}: n={} Median {:.2}",
+            extras.label_a,
+            comparison.a.n,
+            comparison.a.median * factor,
+            extras.label_b,
+            comparison.b.n,
+            comparison.b.median * factor
+        ));
+        lines.push(format!(
+            "Vergleich: Cohen d {:.2} | Mann-Whitney p {:.4} | Welch p {:.4}",
+            comparison.cohen_d, comparison.mann_whitney_p, comparison.welch_p
+        ));
+    }
     lines.push(String::new());
     lines.push("Methoden".to_string());
     for chunk in wrap(methods, 92) {
@@ -120,9 +188,13 @@ pub fn pdf(
         y -= 14.0;
     }
 
-    let objects: Vec<Vec<u8>> = vec![
+    let mut objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        if boxplot_jpeg.is_some() {
+            b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>".to_vec()
+        } else {
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()
+        },
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> /Contents 4 0 R >>".to_vec(),
         {
             let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
@@ -144,6 +216,72 @@ pub fn pdf(
             image_obj
         },
     ];
+    if let Some((boxplot, bw, bh)) = boxplot_jpeg {
+        let mut content2 = String::from("q\n");
+        let draw_w = 500.0f32;
+        let draw_h = (draw_w * bh as f32 / bw as f32).min(470.0);
+        let shown_w = draw_h * bw as f32 / bh as f32;
+        let image_x = (595.0 - shown_w) / 2.0;
+        content2.push_str(&format!(
+            "{:.2} 0 0 {:.2} {:.2} 230 cm\n/Im2 Do\nQ\n",
+            shown_w, draw_h, image_x
+        ));
+        content2.push_str("BT /F1 11 Tf 1 0 0 1 47 780 Tm (Statistik und Boxplot) Tj ET\n");
+        let mut y2 = 758.0;
+        let mut stat_lines = Vec::new();
+        if let Some(comparison) = &extras.comparison {
+            stat_lines.push(format!(
+                "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}",
+                extras.label_a,
+                comparison.a.n,
+                comparison.a.median * factor,
+                (comparison.a.mean - comparison.a.sd) * factor,
+                (comparison.a.mean + comparison.a.sd) * factor
+            ));
+            stat_lines.push(format!(
+                "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}",
+                extras.label_b,
+                comparison.b.n,
+                comparison.b.median * factor,
+                (comparison.b.mean - comparison.b.sd) * factor,
+                (comparison.b.mean + comparison.b.sd) * factor
+            ));
+            stat_lines.push(format!(
+                "Cohen d {:.2} | Mann-Whitney p {:.4} | Welch p {:.4}",
+                comparison.cohen_d, comparison.mann_whitney_p, comparison.welch_p
+            ));
+        } else {
+            stat_lines.push("Kein Gruppenvergleich gesetzt.".to_string());
+        }
+        stat_lines.push("Die Box zeigt Median und Quartile; Punkte sind Einzelwerte.".to_string());
+        for line in stat_lines {
+            content2.push_str(&format!(
+                "BT /F1 9 Tf 1 0 0 1 47 {:.2} Tm ({}) Tj ET\n",
+                y2,
+                escape(&line)
+            ));
+            y2 -= 13.0;
+        }
+        objects.push(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> /XObject << /Im2 9 0 R >> >> /Contents 8 0 R >>".to_vec());
+        objects.push({
+            let mut stream = format!("<< /Length {} >>\nstream\n", content2.len()).into_bytes();
+            stream.extend_from_slice(content2.as_bytes());
+            stream.extend_from_slice(b"endstream");
+            stream
+        });
+        objects.push({
+            let mut image_obj = format!(
+                "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                bw,
+                bh,
+                boxplot.len()
+            )
+            .into_bytes();
+            image_obj.extend_from_slice(&boxplot);
+            image_obj.extend_from_slice(b"\nendstream");
+            image_obj
+        });
+    }
 
     let mut out = Vec::new();
     out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -223,6 +361,21 @@ fn fit(image: &RgbImage, max_w: u32, max_h: u32) -> RgbImage {
     )
 }
 
+fn fit_rgba(image: &RgbaImage, max_w: u32, max_h: u32) -> RgbaImage {
+    let scale = (max_w as f32 / image.width() as f32)
+        .min(max_h as f32 / image.height() as f32)
+        .min(1.0);
+    if scale >= 1.0 {
+        return image.clone();
+    }
+    image::imageops::resize(
+        image,
+        (image.width() as f32 * scale) as u32,
+        (image.height() as f32 * scale) as u32,
+        image::imageops::FilterType::Triangle,
+    )
+}
+
 fn draw_circle(image: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: Rgba<u8>) {
     let steps = ((radius * 8.0) as usize).max(48);
     let width = image.width() as i32;
@@ -245,6 +398,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn writes_a_second_page_with_the_boxplot() {
+        let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
+        let stats = ImageStats::default();
+        let boxplot = analizez_core::boxplot_image(&[1.0, 2.0, 3.0], &[2.0, 3.0, 4.0], "A", "B")
+            .expect("boxplot");
+        let extras = ReportExtras {
+            comparison: Some(analizez_core::compare_groups(
+                &[1.0, 2.0, 3.0],
+                &[2.0, 3.0, 4.0],
+            )),
+            label_a: "A".to_string(),
+            label_b: "B".to_string(),
+            boxplot: Some(boxplot),
+            volume: Some((100.0, 3, 150.0)),
+            ..Default::default()
+        };
+        let path = std::env::temp_dir().join(format!(
+            "analizez-report-box-{}.pdf",
+            std::process::id()
+        ));
+        pdf(
+            &path,
+            "test.png",
+            &image,
+            &[],
+            &stats,
+            &Params::default(),
+            1.0,
+            None,
+            "Testmethoden.",
+            &extras,
+        )
+        .expect("pdf");
+        let data = std::fs::read(&path).expect("read pdf");
+        assert!(data.windows(8).any(|window| window == b"/Count 2"));
+        assert!(data.windows(11).any(|window| window == b"Statistik u"));
+        assert!(data.windows(4).any(|window| window == b"/Im2"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn writes_a_valid_pdf_header() {
         let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
         let stats = ImageStats::default();
@@ -262,6 +456,7 @@ mod tests {
             1.0,
             None,
             "Testmethoden.",
+            &ReportExtras::default(),
         )
         .expect("pdf");
         let data = std::fs::read(&path).expect("read pdf");
