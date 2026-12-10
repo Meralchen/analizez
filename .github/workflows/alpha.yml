@@ -15,7 +15,6 @@ jobs:
   windows:
     name: Alpha für Windows bauen
     runs-on: windows-latest
-
     steps:
       - name: Code holen
         uses: actions/checkout@v4
@@ -35,23 +34,24 @@ jobs:
             echo "Kein Quellpaket vorhanden."
             exit 1
           fi
-          curl -fsSL https://files.catbox.moe/gx1mrk.xz -o analizez-src.tar.xz
+          curl -fsSL https://files.catbox.moe/8bpldz.xz -o /tmp/src.tar.xz
           python - <<'PY'
           import hashlib
           import io
           import pathlib
           import tarfile
 
-          payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
+          payload = pathlib.Path("/tmp/src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
-          expected = "ed6d5b0f7883a74352d856d98332e150764d8f6d58a8b2ddb10e7e21c232d1bc"
+          expected = "99664afeaed4e04aeeef9f43e686ac67691e7d70d9cc8adbf6940459c5394a01"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
               archive.extractall(".", filter="data")
-          pathlib.Path("analizez-src.tar.xz").unlink()
           pathlib.Path("native-update.marker").unlink()
           PY
+          # Das Paket bringt seine Bauversion mit. Für die nächste Alpha zählt main.
+          git checkout HEAD -- VERSION
 
       - name: Nächste Alpha-Version
         id: version
@@ -79,24 +79,17 @@ jobs:
         with:
           workspaces: native -> target
 
-      - name: Windows-App bauen (ohne Konsole)
-        run: cargo build --release --manifest-path native/Cargo.toml
-
-      - name: GUI-Datei sammeln
+      - name: Windows-App bauen und sammeln
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          cargo build --release --manifest-path native/Cargo.toml
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64.exe"
-
-      - name: Windows-App bauen (mit Konsole)
-        run: cargo build --release --manifest-path native/Cargo.toml -p analizez --features console
-
-      - name: Konsolen-Datei sammeln
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
+          cargo build --release --manifest-path native/Cargo.toml -p analizez --features console
           Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64-console.exe"
+          Copy-Item -LiteralPath "shots/native/12-english.png" -Destination "dist/sprachschalter.png"
+          Copy-Item -LiteralPath "shots/native/15-example-de-clean.png" -Destination "dist/beispiel.png"
           Get-ChildItem -Path dist
 
       - name: Release erstellen
@@ -112,37 +105,47 @@ jobs:
 
             ### Neu in dieser Alpha
 
-            - ROI: Rechteck, Ellipse, Freihand, mehrere Regionen und Ausschlussflächen. Messung nur im ROI; Liste mit Fläche; Maske als PNG/TIFF; ROIs als ImageJ-ZIP.
-            - Stapel-QC als eigene Ansicht mit Ampel, Grund und Klick zum Öffnen.
-            - Flat-Field-Ausgleich mit Vorher/Nachher-Vorschau.
-            - Volumen für Z-Stapel aus Fläche, Schichtdicke und Metadaten.
-            - Statistik, Boxplot, Prüfsumme und Wiederholungsabweichung im PDF.
-            - GraphPad/Prism-CSV mit getrennten Objekt- und Bildwerten.
-            - Fiji-CSV als Tabelle mit Spaltenzuordnung und Abweichung pro Kennzahl.
-            - Sitzung und Absturz-Wiederherstellung mit Bild, ROIs und Einstellungen.
-
-            ### Screenshots
-
-            ![ROI](https://files.catbox.moe/hpmjrr.png)
-
-            ![Stapel-QC](https://files.catbox.moe/qv8fwh.png)
-
-            ![Flat-Field](https://files.catbox.moe/khoz5p.png)
+            - **Deutsch/Englisch:** Schalter oben rechts. Bericht, Methodentext, QC-Gründe und Meldungen wechseln mit. Deutsch bleibt voreingestellt.
+            - **Beispiel laden:** drei eingebaute Bilder mit bekannter Tröpfchenzahl und Größe. Die App zeigt „bestanden“ oder „nicht bestanden“.
+            - **ROI:** verschieben und Größe ändern mit der Maus; „Rückgängig“ und Strg+Z nehmen die letzte ROI-Aktion zurück.
+            - **Große Bilder:** ab 24 Megapixeln läuft die Messung in Kacheln, pixelgleich zur vollen Auswertung. Messwerte in `docs/kacheln-benchmark.md`.
+            - **Handbuch:** sechs Seiten Deutsch als eigene PDF.
 
             ### Windows
 
             - `analizez-windows-x86_64.exe` – portable App ohne Konsolenfenster.
             - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsole.
+            - `analizez-handbuch.pdf` – Handbuch für die Auswertung.
             - Kein Installer. SmartScreen kann beim ersten Start warnen.
+
+            ### Bilder
+
+            ![Sprachschalter Deutsch/Englisch](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/sprachschalter.png)
+
+            ![Beispiel mit bekannter Wahrheit](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/beispiel.png)
+
+            ### Web-App
+
+            https://meralchen.github.io/analizez/
 
             ### Noch offen
 
-            - Deutsch/Englisch umschaltbar ist noch nicht fertig.
-            - Kacheln für sehr große Bilder sind noch nicht fertig; die volle Auflösung bleibt aktiv.
+            - Die Windows-Dateien sind nicht signiert. SmartScreen bleibt ein Hinweis.
+            - Die Beispielbilder prüfen die Rechnung, nicht die Biologie.
           files: |
             dist/analizez-windows-x86_64.exe
             dist/analizez-windows-x86_64-console.exe
+            dist/sprachschalter.png
+            dist/beispiel.png
+            docs/handbuch/analizez-handbuch.pdf
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
           make_latest: true
+
+      - name: Web-App aktualisieren
+        if: success()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main
