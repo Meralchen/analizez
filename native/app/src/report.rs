@@ -1,6 +1,6 @@
 //! Short PDF report with the control image, settings and key numbers.
 
-use analizez_core::{Blob, Comparison, ImageStats, Params, Qc, RepeatReport};
+use analizez_core::{Blob, Comparison, ImageStats, Lang, Params, Qc, RepeatReport};
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Write;
 use std::path::Path;
@@ -28,8 +28,18 @@ pub fn pdf(
     factor: f32,
     qc: Option<&Qc>,
     methods: &str,
+    lang: Lang,
     extras: &ReportExtras,
 ) -> Result<(), String> {
+    macro_rules! lf {
+        ($de:literal, $en:literal $(, $arg:expr)*) => {
+            if lang == Lang::De {
+                format!($de $(, $arg)*)
+            } else {
+                format!($en $(, $arg)*)
+            }
+        };
+    }
     let overlay = overlay(image, blobs);
     let scaled = fit(&overlay, 1000, 700);
     let (width, height) = scaled.dimensions();
@@ -53,61 +63,101 @@ pub fn pdf(
     };
 
     let mut lines: Vec<String> = Vec::new();
-    lines.push("analizez – Auswertungsbericht".to_string());
-    lines.push(format!("Bild: {image_name}"));
-    lines.push(format!(
+    lines.push(
+        lf!(
+            "analizez – Auswertungsbericht",
+            "analizez – Evaluation report"
+        )
+        .to_string(),
+    );
+    lines.push(lf!("Bild: {image_name}", "Image: {image_name}"));
+    lines.push(lf!(
         "Bildgröße: {} × {} px",
+        "Image size: {} × {} px",
         image.width(),
         image.height()
     ));
     if factor != 1.0 {
-        lines.push(format!("Maßstab: {:.5} µm pro Analyse-Pixel", factor));
+        lines.push(lf!(
+            "Maßstab: {:.5} µm pro Analyse-Pixel",
+            "Scale: {:.5} µm per analysis pixel",
+            factor
+        ));
     } else {
-        lines.push("Maßstab: nicht gesetzt (Angaben in Pixel)".to_string());
+        lines.push(
+            lf!(
+                "Maßstab: nicht gesetzt (Angaben in Pixel)",
+                "Scale: not set (values in pixels)"
+            )
+            .to_string(),
+        );
     }
-    lines.push(format!(
+    lines.push(lf!(
         "Schwelle: {} Offset | Polarität: {:?} | Kanal: {:?}",
-        params.threshold_offset, params.polarity, params.channel
+        "Threshold: {} offset | polarity: {:?} | channel: {:?}",
+        params.threshold_offset,
+        params.polarity,
+        params.channel
     ));
-    lines.push(format!(
+    lines.push(lf!(
         "Filter: min Ø {:.1} px, max Ø {:.1} px, Rundheit {:.2}, Solidität {:.2}",
-        params.min_d, params.max_d, params.min_round, params.min_solidity
+        "Filter: min Ø {:.1} px, max Ø {:.1} px, roundness {:.2}, solidity {:.2}",
+        params.min_d,
+        params.max_d,
+        params.min_round,
+        params.min_solidity
     ));
     lines.push(String::new());
-    lines.push(format!("Objekte: {}", stats.count));
-    lines.push(format!(
+    lines.push(lf!("Objekte: {}", "Objects: {}", stats.count));
+    lines.push(lf!(
         "Durchmesser: Mittel {:.2} | Median {:.2} | SD {:.2} | CV {:.1} %",
+        "Diameter: mean {:.2} | median {:.2} | SD {:.2} | CV {:.1} %",
         stats.mean_d * factor,
         stats.median_d * factor,
         stats.sd_d * factor,
         stats.cv_percent
     ));
-    lines.push(format!(
+    lines.push(lf!(
+        "D10 {:.2} | D50 {:.2} | D90 {:.2}",
         "D10 {:.2} | D50 {:.2} | D90 {:.2}",
         stats.d10 * factor,
         stats.d50 * factor,
         stats.d90 * factor
     ));
-    lines.push(format!(
+    lines.push(lf!(
         "Bedeckung: {:.2} % | Dichte: {:.1} pro mm²",
-        stats.coverage_percent, stats.density_per_mm2
+        "Coverage: {:.2} % | density: {:.1} per mm²",
+        stats.coverage_percent,
+        stats.density_per_mm2
     ));
     if let Some(qc) = qc {
-        lines.push(format!(
+        let warnings = if qc.flags.is_empty() {
+            lf!("keine Warnung", "no warning").to_string()
+        } else {
+            qc.flags
+                .iter()
+                .map(|flag| analizez_core::i18n::qc_flag(lang, flag))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        lines.push(lf!(
             "QC: {} | Fokus {:.0} | gesättigt {:.1} % | Randobjekte {} | {}",
-            qc.grade_label(),
+            "QC: {} | focus {:.0} | saturated {:.1} % | edge objects {} | {}",
+            qc.grade_label_lang(lang),
             qc.focus,
             qc.saturated_percent,
             qc.border_objects,
-            if qc.flags.is_empty() {
-                "keine Warnung".to_string()
-            } else {
-                qc.flags.join(", ")
-            }
+            warnings
         ));
     }
     if extras.flat_field {
-        lines.push("Flat-Field: Hintergrundausgleich vor der Messung angewendet.".to_string());
+        lines.push(
+            lf!(
+                "Flat-Field: Hintergrundausgleich vor der Messung angewendet.",
+                "Flat-field: background correction applied before measurement."
+            )
+            .to_string(),
+        );
     }
     if let Some((area, slices, volume)) = extras.volume {
         let thickness = if area > 0.0 {
@@ -115,26 +165,36 @@ pub fn pdf(
         } else {
             0.0
         };
-        lines.push(format!(
+        lines.push(lf!(
             "Volumen: Fläche {:.1} µm² × {} Schichten × {:.2} µm = {:.1} µm³",
-            area, slices, thickness, volume
+            "Volume: area {:.1} µm² × {} slices × {:.2} µm = {:.1} µm³",
+            area,
+            slices,
+            thickness,
+            volume
         ));
     }
     if let Some(repeat) = &extras.repeat {
-        lines.push(format!(
+        lines.push(lf!(
             "Wiederholung: {} / {} Objekte | max. Verschiebung {:.3} px | {}",
+            "Repeat: {} / {} objects | max. shift {:.3} px | {}",
             repeat.count_a,
             repeat.count_b,
             repeat.max_center_shift,
-            if repeat.identical { "identisch" } else { "abweichend" }
+            if repeat.identical {
+                lf!("identisch", "identical")
+            } else {
+                lf!("abweichend", "different")
+            }
         ));
         if let Some(fingerprint) = &extras.fingerprint {
-            lines.push(format!("Prüfsumme: {fingerprint}"));
+            lines.push(lf!("Prüfsumme: {fingerprint}", "Checksum: {fingerprint}"));
         }
     }
     if let Some(comparison) = &extras.comparison {
-        lines.push(format!(
+        lines.push(lf!(
             "Gruppe {}: n={} Median {:.2} | Gruppe {}: n={} Median {:.2}",
+            "Group {}: n={} median {:.2} | group {}: n={} median {:.2}",
             extras.label_a,
             comparison.a.n,
             comparison.a.median * factor,
@@ -142,23 +202,33 @@ pub fn pdf(
             comparison.b.n,
             comparison.b.median * factor
         ));
-        lines.push(format!(
+        lines.push(lf!(
             "Vergleich: Cohen d {:.2} | Mann-Whitney p {:.4} | Welch p {:.4}",
-            comparison.cohen_d, comparison.mann_whitney_p, comparison.welch_p
+            "Comparison: Cohen d {:.2} | Mann-Whitney p {:.4} | Welch p {:.4}",
+            comparison.cohen_d,
+            comparison.mann_whitney_p,
+            comparison.welch_p
         ));
     }
     lines.push(String::new());
-    lines.push("Methoden".to_string());
+    lines.push(lf!("Methoden", "Methods").to_string());
     for chunk in wrap(methods, 92) {
         lines.push(chunk);
     }
     lines.push(String::new());
     lines.push(
-        "Das Programm misst Kandidaten. Es stellt keine biologische oder medizinische"
-            .to_string(),
+        lf!(
+            "Das Programm misst Kandidaten. Es stellt keine biologische oder medizinische",
+            "The program measures candidates. It makes no biological or medical"
+        )
+        .to_string(),
     );
     lines.push(
-        "Diagnose. Die Erkennung muss am Kontrollbild geprüft werden.".to_string(),
+        lf!(
+            "Diagnose. Die Erkennung muss am Kontrollbild geprüft werden.",
+            "diagnosis. The detection must be checked on a control image."
+        )
+        .to_string(),
     );
 
     let mut content = String::new();
@@ -226,34 +296,48 @@ pub fn pdf(
             "{:.2} 0 0 {:.2} {:.2} 230 cm\n/Im2 Do\nQ\n",
             shown_w, draw_h, image_x
         ));
-        content2.push_str("BT /F1 11 Tf 1 0 0 1 47 780 Tm (Statistik und Boxplot) Tj ET\n");
+        content2.push_str(&format!(
+            "BT /F1 11 Tf 1 0 0 1 47 780 Tm ({}) Tj ET\n",
+            escape(&lf!("Statistik und Boxplot", "Statistics and box plot"))
+        ));
         let mut y2 = 758.0;
         let mut stat_lines = Vec::new();
         if let Some(comparison) = &extras.comparison {
-            stat_lines.push(format!(
+            stat_lines.push(lf!(
                 "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}",
+                "{}: n={}, median {:.2}, IQR {:.2} to {:.2}",
                 extras.label_a,
                 comparison.a.n,
                 comparison.a.median * factor,
                 (comparison.a.mean - comparison.a.sd) * factor,
                 (comparison.a.mean + comparison.a.sd) * factor
             ));
-            stat_lines.push(format!(
+            stat_lines.push(lf!(
                 "{}: n={}, Median {:.2}, IQR {:.2} bis {:.2}",
+                "{}: n={}, median {:.2}, IQR {:.2} to {:.2}",
                 extras.label_b,
                 comparison.b.n,
                 comparison.b.median * factor,
                 (comparison.b.mean - comparison.b.sd) * factor,
                 (comparison.b.mean + comparison.b.sd) * factor
             ));
-            stat_lines.push(format!(
+            stat_lines.push(lf!(
                 "Cohen d {:.2} | Mann-Whitney p {:.4} | Welch p {:.4}",
-                comparison.cohen_d, comparison.mann_whitney_p, comparison.welch_p
+                "Cohen d {:.2} | Mann-Whitney p {:.4} | Welch p {:.4}",
+                comparison.cohen_d,
+                comparison.mann_whitney_p,
+                comparison.welch_p
             ));
         } else {
-            stat_lines.push("Kein Gruppenvergleich gesetzt.".to_string());
+            stat_lines.push(lf!("Kein Gruppenvergleich gesetzt.", "No group comparison set.").to_string());
         }
-        stat_lines.push("Die Box zeigt Median und Quartile; Punkte sind Einzelwerte.".to_string());
+        stat_lines.push(
+            lf!(
+                "Die Box zeigt Median und Quartile; Punkte sind Einzelwerte.",
+                "The box shows median and quartiles; points are single values."
+            )
+            .to_string(),
+        );
         for line in stat_lines {
             content2.push_str(&format!(
                 "BT /F1 9 Tf 1 0 0 1 47 {:.2} Tm ({}) Tj ET\n",
@@ -428,6 +512,7 @@ mod tests {
             1.0,
             None,
             "Testmethoden.",
+            Lang::De,
             &extras,
         )
         .expect("pdf");
@@ -435,6 +520,39 @@ mod tests {
         assert!(data.windows(8).any(|window| window == b"/Count 2"));
         assert!(data.windows(11).any(|window| window == b"Statistik u"));
         assert!(data.windows(4).any(|window| window == b"/Im2"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn english_report_has_english_headings_and_methods() {
+        let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
+        let stats = ImageStats::default();
+        let path = std::env::temp_dir().join(format!(
+            "analizez-report-en-{}.pdf",
+            std::process::id()
+        ));
+        pdf(
+            &path,
+            "test.png",
+            &image,
+            &[],
+            &stats,
+            &Params::default(),
+            1.0,
+            None,
+            "The images were analysed with analizez.",
+            Lang::En,
+            &ReportExtras::default(),
+        )
+        .expect("pdf");
+        let data = std::fs::read(&path).expect("read pdf");
+        assert!(data
+            .windows(17)
+            .any(|window| window == b"Evaluation report"));
+        assert!(data.windows(7).any(|window| window == b"Methods"));
+        assert!(!data
+            .windows(18)
+            .any(|window| window == b"Auswertungsbericht"));
         let _ = std::fs::remove_file(path);
     }
 
@@ -456,6 +574,7 @@ mod tests {
             1.0,
             None,
             "Testmethoden.",
+            Lang::De,
             &ReportExtras::default(),
         )
         .expect("pdf");

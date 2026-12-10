@@ -36,7 +36,7 @@ schreibt Tabellen, es zählt und misst nicht vollständig.
 - zwei Tabs: **Analyse** und **KI**
 - dieselbe Auswertung als Web-App
 - automatische Alpha-Releases und eine Update-Prüfung
-- eine Oberfläche auf Deutsch, ohne Fachchinesisch
+- eine Oberfläche auf Deutsch oder Englisch, ohne Fachchinesisch
 
 Die ursprüngliche Arbeit meiner Schwester bleibt erhalten:
 [`legacy/CLSM_MorphoKandidaten_v02c_Radialkontrast.ijm`](legacy/CLSM_MorphoKandidaten_v02c_Radialkontrast.ijm).
@@ -45,13 +45,22 @@ Die neue App baut auf derselben Idee auf.
 ## Was kann das Programm?
 
 - **Bild laden:** JPEG, PNG, WebP oder TIFF per Dateidialog oder Drag and Drop
+- **Sprache:** Deutsch oder Englisch über den Schalter oben rechts; Bericht,
+  Methodentext, QC-Gründe und Meldungen wechseln mit. Deutsch ist voreingestellt.
+- **Beispiel laden:** drei eingebaute Bilder mit bekannter Tröpfchenzahl und
+  Größe. Das Panel vergleicht Erwartung und Messung auf dem eigenen Rechner.
+- **Große Bilder:** ab 24 Megapixel läuft die Messung in Kacheln. Das Ergebnis
+  ist pixelgleich zur vollen Auswertung; Zeit und Speicher stehen in
+  [`docs/kacheln-benchmark.md`](docs/kacheln-benchmark.md).
 - **Maßstab:** aus EXIF/PNG und OME-TIFF lesen (mit Einheit), von Hand eintragen
   oder als Linie ins Bild zeichnen. Im Stapel gilt der Maßstab pro Datei, sonst
   der Protokollwert.
 - **Volle Auflösung:** Die Messung läuft auf den Originalpixeln. Nur die Vorschau
   wird für die Anzeige verkleinert.
-- **ROI:** Rechteck-Ausschnitt, mehrere Regionen und Ausschlussflächen; Messung
-  nur innerhalb, Maske als PNG/TIFF exportierbar.
+- **ROI:** Rechteck, Ellipse oder Freihand; mehrere Regionen und
+  Ausschlussflächen. Regionen lassen sich mit der Maus verschieben und an den
+  Griffen ändern. **Rückgängig** (Strg+Z) nimmt die letzte ROI-Aktion zurück.
+  Messung nur innerhalb, Maske als PNG/TIFF exportierbar.
 - **QC:** Fokus, Belichtung, Maßstab, Objektzahl und Randobjekte pro Bild, mit
   Ampel und Zusammenfassung im PDF-Bericht.
 - **Z-Stapel:** Maximum- oder Summenprojektion und Volumenschätzung.
@@ -92,7 +101,9 @@ ist kein Medizinprodukt und trifft keine biologische Aussage.
    native App ohne Konsolenfenster, sie braucht keine Installation.
 3. `analizez-windows-x86_64-console.exe` ist dieselbe App mit Konsolenfenster.
    Diese Variante zeigt Meldungen im Terminal und hilft bei der Fehlersuche.
-4. Ein Installer ist in dieser nativen Alpha noch nicht enthalten. Die alte
+4. Das **Handbuch** liegt als eigene PDF am selben Release:
+   `analizez-handbuch.pdf`.
+5. Ein Installer ist in dieser nativen Alpha noch nicht enthalten. Die alte
    Tauri-Hülle wird nicht mehr als Windows-Download ausgeliefert.
 
 Windows zeigt beim ersten Start möglicherweise einen SmartScreen-Hinweis, weil
@@ -120,7 +131,9 @@ Windows-Datei kann trotzdem als Release gebaut werden.
 
 ## So benutzt man es
 
-1. **Bild laden** – Datei hineinziehen oder „Beispiel ansehen“ drücken.
+1. **Bild laden** – Datei hineinziehen, „Beispiel ansehen“ oder „Beispiel laden“
+   drücken. Beim Beispiel steht neben dem Bild, ob Zahl und Größe zur bekannten
+   Wahrheit passen.
 2. **Maßstab prüfen** – Der Maßstab steht oft schon in den Bilddetails. Sonst
    `µm pro Pixel` eintragen oder „Maßstab zeichnen“ benutzen.
 3. **Analyse** – Im Tab **Analyse** mit Kontrast, Größe und Rundheit die
@@ -184,7 +197,7 @@ native/target/release/analizez.exe
 ### Tests
 
 ```bash
-cargo test --manifest-path native/Cargo.toml -p analizez-core
+cargo test --manifest-path native/Cargo.toml
 cargo check --manifest-path native/Cargo.toml -p analizez
 ```
 
@@ -227,6 +240,7 @@ Der Workflow **Alpha Release** macht das automatisch:
    erstellt das Release `v<Version>` mit zwei Dateien:
    - `analizez-windows-x86_64.exe` (portable, native App ohne Konsole)
    - `analizez-windows-x86_64-console.exe` (gleiche App mit Konsolenfenster)
+   - `analizez-handbuch.pdf` (deutsches Handbuch, sechs Seiten)
 5. Er stößt den Workflow **Web-App** an, damit die Browser-Version dieselbe
    Nummer bekommt.
 

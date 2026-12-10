@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+#[macro_use]
+mod text;
 mod ai;
 mod app;
 mod batch;

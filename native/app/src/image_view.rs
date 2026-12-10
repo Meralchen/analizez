@@ -1,4 +1,7 @@
-use analizez_core::{AnalysisResult, Blob, CloudStats, Metadata, Qc, Roi, Shape as RoiShape};
+use analizez_core::{
+    AnalysisResult, Blob, CloudStats, Metadata, Qc, Roi, RoiHistory, RoiSnapshot,
+    Shape as RoiShape,
+};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, FontId, Frame, Layout, Pos2, Rect, RichText,
     ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui,
@@ -10,6 +13,27 @@ pub enum RoiTool {
     Rect,
     Ellipse,
     Freehand,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoiHandle {
+    Move,
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
+}
+
+#[derive(Clone, Debug)]
+pub struct RoiDrag {
+    index: usize,
+    handle: RoiHandle,
+    start: Pos2,
+    shape: RoiShape,
 }
 
 pub struct ImageState {
@@ -44,6 +68,8 @@ pub struct ImageState {
     pub ai_flags: Vec<bool>,
     pub calibrating: bool,
     pub calib_points: Vec<Pos2>,
+    pub roi_drag: Option<RoiDrag>,
+    pub roi_history: RoiHistory,
 }
 
 impl ImageState {
@@ -53,6 +79,33 @@ impl ImageState {
 
     pub fn roi_freehand_clear(&mut self) {
         self.roi_freehand.clear();
+    }
+
+    pub fn record_roi_state(&mut self) {
+        self.roi_history.record(RoiSnapshot {
+            rois: self.rois.clone(),
+            deleted: self.deleted_rois.clone(),
+        });
+    }
+
+    pub fn undo_roi(&mut self) -> bool {
+        let Some(previous) = self.roi_history.undo() else {
+            return false;
+        };
+        self.rois = previous.rois;
+        self.deleted_rois = previous.deleted;
+        self.roi_areas = self
+            .rois
+            .iter()
+            .map(|roi| roi.area_px(self.original.0, self.original.1))
+            .collect();
+        self.selected_roi = if self.rois.is_empty() {
+            None
+        } else {
+            Some(self.rois.len() - 1)
+        };
+        self.roi_dirty = true;
+        true
     }
 
     pub fn unit(&self) -> &'static str {
@@ -148,13 +201,18 @@ impl ImageState {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if blind { "Bild (blind)" } else { &self.name })
-                        .strong()
-                        .color(Color32::from_rgb(226, 232, 224)),
+                    RichText::new(if blind {
+                        crate::text::t("Bild (blind)")
+                    } else {
+                        &self.name
+                    })
+                    .strong()
+                    .color(Color32::from_rgb(226, 232, 224)),
                 );
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(tf!(
                         "{} × {} px · Vorschau {} × {} px",
+                        "{} × {} px · preview {} × {} px",
                         self.original.0,
                         self.original.1,
                         self.image.width(),
@@ -214,6 +272,9 @@ impl ImageState {
                             Color32::from_rgb(125, 236, 255)
                         };
                         draw_roi(&painter, rect, &roi.shape, to_screen, color, selected);
+                        if selected && self.roi_tool.is_none() {
+                            draw_roi_handles(&painter, rect, &roi.shape, to_screen);
+                        }
                     }
                     if let Some((a, b)) = self.roi_draft {
                         let min = rect.min + egui::vec2(a.x.min(b.x) * to_screen, a.y.min(b.y) * to_screen);
@@ -282,8 +343,9 @@ impl ImageState {
                                 Stroke::new(2.2_f32, Color32::from_rgb(255, 240, 200)),
                             );
                             let factor = self.factor();
-                            let text = format!(
+                            let text = tf!(
                                 "Nr. {} · Ø {:.2} {}",
+                                "No. {} · Ø {:.2} {}",
                                 blob.id,
                                 blob.d_eq * factor,
                                 self.unit()
@@ -341,26 +403,75 @@ impl ImageState {
                             (pointer.y - rect.top()) / to_screen,
                         )
                     };
+                    let handle_tolerance = 10.0 / to_screen.max(0.01);
                     if response.drag_started() {
                         if let Some(pointer) = response.interact_pointer_pos() {
+                            let point = pointer_to_image(pointer);
                             if self.roi_tool == Some(RoiTool::Rect)
                                 || self.roi_tool == Some(RoiTool::Ellipse)
                             {
-                                let point = pointer_to_image(pointer);
                                 self.roi_draft = Some((point, point));
+                            } else if self.roi_tool.is_none() {
+                                let hit = self.selected_roi.and_then(|index| {
+                                    self.rois.get(index).and_then(|roi| {
+                                        handle_at(&roi.shape, point, handle_tolerance)
+                                            .map(|handle| (index, handle))
+                                    })
+                                });
+                                let hit = hit.or_else(|| {
+                                    self.rois
+                                        .iter()
+                                        .enumerate()
+                                        .rev()
+                                        .find(|(_, roi)| roi_contains(&roi.shape, point))
+                                        .map(|(index, roi)| {
+                                            (
+                                                index,
+                                                handle_at(&roi.shape, point, handle_tolerance)
+                                                    .unwrap_or(RoiHandle::Move),
+                                            )
+                                        })
+                                });
+                                if let Some((index, handle)) = hit {
+                                    self.record_roi_state();
+                                    self.selected_roi = Some(index);
+                                    self.roi_drag = Some(RoiDrag {
+                                        index,
+                                        handle,
+                                        start: point,
+                                        shape: self.rois[index].shape.clone(),
+                                    });
+                                }
                             }
                         }
                     }
                     if response.dragged() {
-                        if let (Some(pointer), Some((a, _))) =
-                            (response.interact_pointer_pos(), self.roi_draft)
-                        {
+                        if let Some(pointer) = response.interact_pointer_pos() {
                             let point = pointer_to_image(pointer);
-                            self.roi_draft = Some((a, point));
+                            if let Some(drag) = &self.roi_drag {
+                                let dx = point.x - drag.start.x;
+                                let dy = point.y - drag.start.y;
+                                if let Some(roi) = self.rois.get_mut(drag.index) {
+                                    roi.shape = transform_shape(
+                                        &drag.shape,
+                                        drag.handle,
+                                        dx,
+                                        dy,
+                                        self.original.0,
+                                        self.original.1,
+                                    );
+                                }
+                            } else if let Some((a, _)) = self.roi_draft {
+                                self.roi_draft = Some((a, point));
+                            }
                         }
                     }
                     if response.drag_stopped() {
-                        if let Some((a, b)) = self.roi_draft.take() {
+                        if let Some(drag) = self.roi_drag.take() {
+                            self.roi_areas[drag.index] = self.rois[drag.index]
+                                .area_px(self.original.0, self.original.1);
+                            self.roi_dirty = true;
+                        } else if let Some((a, b)) = self.roi_draft.take() {
                             if (b - a).length() > 3.0 {
                                 let shape = if self.roi_tool == Some(RoiTool::Ellipse) {
                                     RoiShape::Ellipse {
@@ -381,6 +492,7 @@ impl ImageState {
                                     shape,
                                     exclude: self.roi_exclude,
                                 };
+                                self.record_roi_state();
                                 self.roi_areas
                                     .push(roi.area_px(self.original.0, self.original.1));
                                 self.rois.push(roi);
@@ -407,11 +519,23 @@ impl ImageState {
                                         ),
                                         exclude: self.roi_exclude,
                                     };
+                                    self.record_roi_state();
                                     self.roi_areas
                                         .push(roi.area_px(self.original.0, self.original.1));
                                     self.rois.push(roi);
                                     self.selected_roi = Some(self.rois.len() - 1);
                                     self.roi_dirty = true;
+                                }
+                            } else if self.roi_tool.is_none() {
+                                self.selected_roi = self
+                                    .rois
+                                    .iter()
+                                    .enumerate()
+                                    .rev()
+                                    .find(|(_, roi)| roi_contains(&roi.shape, point))
+                                    .map(|(index, _)| index);
+                                if self.selected_roi.is_none() {
+                                    self.selected = blob_at(blobs, point);
                                 }
                             } else {
                                 self.selected = blob_at(blobs, point);
@@ -424,13 +548,216 @@ impl ImageState {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(status).small());
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.colored_label(Color32::from_rgb(86, 200, 232), "● Wolke");
-                    ui.colored_label(Color32::from_rgb(255, 178, 72), "● Kügelchen");
-                    ui.colored_label(Color32::from_rgb(255, 190, 90), "● Fläche");
+                    ui.colored_label(
+                        Color32::from_rgb(86, 200, 232),
+                        crate::text::t("● Wolke"),
+                    );
+                    ui.colored_label(
+                        Color32::from_rgb(255, 178, 72),
+                        crate::text::t("● Kügelchen"),
+                    );
+                    ui.colored_label(
+                        Color32::from_rgb(255, 190, 90),
+                        crate::text::t("● Fläche"),
+                    );
                 });
             });
             ui.add_space(6.0);
         });
+    }
+}
+
+fn roi_bounds(shape: &RoiShape) -> (f32, f32, f32, f32) {
+    match shape {
+        RoiShape::Rect { x0, y0, x1, y1 } => (
+            x0.min(*x1),
+            y0.min(*y1),
+            x0.max(*x1),
+            y0.max(*y1),
+        ),
+        RoiShape::Ellipse { cx, cy, rx, ry } => (cx - rx, cy - ry, cx + rx, cy + ry),
+        RoiShape::Polygon(points) => {
+            if points.is_empty() {
+                return (0.0, 0.0, 0.0, 0.0);
+            }
+            let mut x0 = f32::INFINITY;
+            let mut y0 = f32::INFINITY;
+            let mut x1 = f32::NEG_INFINITY;
+            let mut y1 = f32::NEG_INFINITY;
+            for (x, y) in points {
+                x0 = x0.min(*x);
+                y0 = y0.min(*y);
+                x1 = x1.max(*x);
+                y1 = y1.max(*y);
+            }
+            (x0, y0, x1, y1)
+        }
+    }
+}
+
+fn roi_contains(shape: &RoiShape, point: Pos2) -> bool {
+    let (x0, y0, x1, y1) = roi_bounds(shape);
+    point.x >= x0 && point.x <= x1 && point.y >= y0 && point.y <= y1
+}
+
+fn handle_at(shape: &RoiShape, point: Pos2, tolerance: f32) -> Option<RoiHandle> {
+    let (x0, y0, x1, y1) = roi_bounds(shape);
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let handles = [
+        (RoiHandle::NorthWest, x0, y0),
+        (RoiHandle::North, cx, y0),
+        (RoiHandle::NorthEast, x1, y0),
+        (RoiHandle::East, x1, cy),
+        (RoiHandle::SouthEast, x1, y1),
+        (RoiHandle::South, cx, y1),
+        (RoiHandle::SouthWest, x0, y1),
+        (RoiHandle::West, x0, cy),
+    ];
+    let mut best = None;
+    let mut best_distance = tolerance.max(1.0);
+    for (handle, x, y) in handles {
+        let distance = ((point.x - x).powi(2) + (point.y - y).powi(2)).sqrt();
+        if distance <= best_distance {
+            best = Some(handle);
+            best_distance = distance;
+        }
+    }
+    if best.is_some() {
+        return best;
+    }
+    if roi_contains(shape, point) {
+        Some(RoiHandle::Move)
+    } else {
+        None
+    }
+}
+
+fn transform_shape(
+    shape: &RoiShape,
+    handle: RoiHandle,
+    dx: f32,
+    dy: f32,
+    width: u32,
+    height: u32,
+) -> RoiShape {
+    let (x0, y0, x1, y1) = roi_bounds(shape);
+    if handle == RoiHandle::Move {
+        let dx = dx.clamp(-x0, width as f32 - x1);
+        let dy = dy.clamp(-y0, height as f32 - y1);
+        return match shape {
+            RoiShape::Rect { .. } => RoiShape::Rect {
+                x0: x0 + dx,
+                y0: y0 + dy,
+                x1: x1 + dx,
+                y1: y1 + dy,
+            },
+            RoiShape::Ellipse { .. } => RoiShape::Ellipse {
+                cx: (x0 + x1) * 0.5 + dx,
+                cy: (y0 + y1) * 0.5 + dy,
+                rx: (x1 - x0) * 0.5,
+                ry: (y1 - y0) * 0.5,
+            },
+            RoiShape::Polygon(points) => RoiShape::Polygon(
+                points.iter().map(|(x, y)| (x + dx, y + dy)).collect(),
+            ),
+        };
+    }
+
+    let mut nx0 = x0;
+    let mut ny0 = y0;
+    let mut nx1 = x1;
+    let mut ny1 = y1;
+    match handle {
+        RoiHandle::NorthWest => {
+            nx0 += dx;
+            ny0 += dy;
+        }
+        RoiHandle::North => ny0 += dy,
+        RoiHandle::NorthEast => {
+            nx1 += dx;
+            ny0 += dy;
+        }
+        RoiHandle::East => nx1 += dx,
+        RoiHandle::SouthEast => {
+            nx1 += dx;
+            ny1 += dy;
+        }
+        RoiHandle::South => ny1 += dy,
+        RoiHandle::SouthWest => {
+            nx0 += dx;
+            ny1 += dy;
+        }
+        RoiHandle::West => nx0 += dx,
+        RoiHandle::Move => unreachable!(),
+    }
+    nx0 = nx0.clamp(0.0, width as f32);
+    nx1 = nx1.clamp(0.0, width as f32);
+    ny0 = ny0.clamp(0.0, height as f32);
+    ny1 = ny1.clamp(0.0, height as f32);
+    if nx1 - nx0 < 4.0 {
+        if matches!(handle, RoiHandle::West | RoiHandle::NorthWest | RoiHandle::SouthWest) {
+            nx0 = (nx1 - 4.0).max(0.0);
+        } else {
+            nx1 = (nx0 + 4.0).min(width as f32);
+        }
+    }
+    if ny1 - ny0 < 4.0 {
+        if matches!(handle, RoiHandle::North | RoiHandle::NorthWest | RoiHandle::NorthEast) {
+            ny0 = (ny1 - 4.0).max(0.0);
+        } else {
+            ny1 = (ny0 + 4.0).min(height as f32);
+        }
+    }
+
+    match shape {
+        RoiShape::Rect { .. } => RoiShape::Rect {
+            x0: nx0,
+            y0: ny0,
+            x1: nx1,
+            y1: ny1,
+        },
+        RoiShape::Ellipse { .. } => RoiShape::Ellipse {
+            cx: (nx0 + nx1) * 0.5,
+            cy: (ny0 + ny1) * 0.5,
+            rx: (nx1 - nx0) * 0.5,
+            ry: (ny1 - ny0) * 0.5,
+        },
+        RoiShape::Polygon(points) => {
+            let sx = (nx1 - nx0) / (x1 - x0).max(1.0);
+            let sy = (ny1 - ny0) / (y1 - y0).max(1.0);
+            RoiShape::Polygon(
+                points
+                    .iter()
+                    .map(|(x, y)| (nx0 + (x - x0) * sx, ny0 + (y - y0) * sy))
+                    .collect(),
+            )
+        }
+    }
+}
+
+fn draw_roi_handles(painter: &egui::Painter, rect: Rect, shape: &RoiShape, to_screen: f32) {
+    let (x0, y0, x1, y1) = roi_bounds(shape);
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    for (x, y) in [
+        (x0, y0),
+        (cx, y0),
+        (x1, y0),
+        (x1, cy),
+        (x1, y1),
+        (cx, y1),
+        (x0, y1),
+        (x0, cy),
+    ] {
+        let center = rect.min + egui::vec2(x * to_screen, y * to_screen);
+        let square = Rect::from_center_size(center, egui::vec2(7.0, 7.0));
+        painter.rect_filled(square, egui::Rounding::same(1.0), Color32::from_rgb(20, 26, 24));
+        painter.rect_stroke(
+            square,
+            egui::Rounding::same(1.0),
+            Stroke::new(1.5_f32, Color32::from_rgb(255, 245, 170)),
+        );
     }
 }
 
@@ -483,6 +810,67 @@ fn draw_ellipse(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
         })
         .collect();
     painter.add(egui::Shape::line(points, stroke));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roi_can_be_moved_and_resized() {
+        let rect = RoiShape::Rect {
+            x0: 10.0,
+            y0: 20.0,
+            x1: 40.0,
+            y1: 50.0,
+        };
+        let moved = transform_shape(&rect, RoiHandle::Move, 5.0, -4.0, 100, 100);
+        match moved {
+            RoiShape::Rect { x0, y0, x1, y1 } => {
+                assert_eq!((x0, y0, x1, y1), (15.0, 16.0, 45.0, 46.0));
+            }
+            _ => panic!("rect expected"),
+        }
+        let resized = transform_shape(&rect, RoiHandle::SouthEast, 10.0, 10.0, 100, 100);
+        match resized {
+            RoiShape::Rect { x0, y0, x1, y1 } => {
+                assert_eq!((x0, y0, x1, y1), (10.0, 20.0, 50.0, 60.0));
+            }
+            _ => panic!("rect expected"),
+        }
+        let ellipse = RoiShape::Ellipse {
+            cx: 20.0,
+            cy: 20.0,
+            rx: 10.0,
+            ry: 5.0,
+        };
+        let resized = transform_shape(&ellipse, RoiHandle::East, 10.0, 0.0, 100, 100);
+        match resized {
+            RoiShape::Ellipse { cx, rx, .. } => {
+                assert_eq!((cx, rx), (25.0, 15.0));
+            }
+            _ => panic!("ellipse expected"),
+        }
+    }
+
+    #[test]
+    fn selected_roi_handles_are_hit() {
+        let rect = RoiShape::Rect {
+            x0: 10.0,
+            y0: 10.0,
+            x1: 50.0,
+            y1: 30.0,
+        };
+        assert_eq!(
+            handle_at(&rect, egui::pos2(11.0, 11.0), 4.0),
+            Some(RoiHandle::NorthWest)
+        );
+        assert_eq!(
+            handle_at(&rect, egui::pos2(30.0, 20.0), 4.0),
+            Some(RoiHandle::Move)
+        );
+        assert_eq!(handle_at(&rect, egui::pos2(80.0, 80.0), 4.0), None);
+    }
 }
 
 fn blob_at(blobs: &[Blob], point: Pos2) -> Option<usize> {

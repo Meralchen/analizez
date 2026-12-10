@@ -1,7 +1,7 @@
 //! The “KI” tab: label candidates, export data, and train a small classifier.
 
 use analizez_core::classifier::{self, LogisticModel, Sample, TrainReport};
-use analizez_core::{AnalysisResult, Blob};
+use analizez_core::{AnalysisResult, Blob, Lang};
 use eframe::egui;
 use image::RgbaImage;
 
@@ -27,11 +27,13 @@ impl AiPanel {
             .and_then(|directory| LogisticModel::load(&directory.join("model.json")).ok());
 
         let status = if model.is_some() {
-            "Modell geladen. Markiere weitere Beispiele oder prüfe die Genauigkeit.".to_string()
+            crate::text::t("Modell geladen. Markiere weitere Beispiele oder prüfe die Genauigkeit.")
+                .to_string()
         } else if samples.is_empty() {
-            "Noch keine Markierungen. Klicke im Bild auf einen Kandidaten.".to_string()
+            crate::text::t("Noch keine Markierungen. Klicke im Bild auf einen Kandidaten.")
+                .to_string()
         } else {
-            format!("{} Markierungen geladen.", samples.len())
+            tf!("{} Markierungen geladen.", "{} labels loaded.", samples.len())
         };
 
         Self {
@@ -53,11 +55,11 @@ impl AiPanel {
         selected: &mut Option<usize>,
     ) {
         ui.set_min_width(260.0);
-        ui.heading("KI-Training");
+        ui.heading(crate::text::t("KI-Training"));
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(crate::text::t(
                 "Kandidaten bewerten. Das Modell markiert nur Kandidaten; die Messung bleibt klassisch.",
-            )
+            ))
             .small(),
         );
         ui.separator();
@@ -73,18 +75,29 @@ impl AiPanel {
             let mut chosen: Option<&'static str> = None;
 
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(egui::RichText::new(format!("Kandidat Nr. {}", blob.id)).strong());
-                ui.label(format!(
+                ui.label(
+                    egui::RichText::new(tf!("Kandidat Nr. {}", "Candidate No. {}", blob.id))
+                        .strong(),
+                );
+                ui.label(tf!(
                     "Ø {:.1} px · Rundheit {:.2}{}",
+                    "Ø {:.1} px · roundness {:.2}{}",
                     blob.d_eq,
                     blob.roundness,
-                    if blob.estimated { " · geschätzt" } else { "" }
+                    if blob.estimated {
+                        crate::text::t(" · geschätzt")
+                    } else {
+                        ""
+                    }
                 ));
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     for kind in ["Tröpfchen", "kein Tröpfchen", "Kern", "Artefakt"] {
                         let is_current = current_kind.as_deref() == Some(kind);
-                        if ui.selectable_label(is_current, kind).clicked() {
+                        if ui
+                            .selectable_label(is_current, crate::text::t(kind))
+                            .clicked()
+                        {
                             chosen = Some(kind);
                         }
                     }
@@ -95,19 +108,22 @@ impl AiPanel {
                 self.label(kind, image_name, image, blob);
             }
         } else {
-            ui.label("Klicke im Bild auf ein Kügelchen, um es zu bewerten.");
+            ui.label(crate::text::t("Klicke im Bild auf ein Kügelchen, um es zu bewerten."));
         }
 
         ui.add_space(8.0);
         let positives = self.samples.iter().filter(|sample| sample.label).count();
         let negatives = self.samples.len().saturating_sub(positives);
-        ui.label(format!(
-            "Markiert: {positives} Tröpfchen · {negatives} andere"
+        ui.label(tf!(
+            "Markiert: {} Tröpfchen · {} andere",
+            "Labelled: {} droplets · {} other",
+            positives,
+            negatives
         ));
         ui.label(
-            egui::RichText::new(
+            egui::RichText::new(crate::text::t(
                 "Für die Prüfung müssen die Beispiele aus mindestens zwei Bildern kommen.",
-            )
+            ))
             .small(),
         );
 
@@ -119,22 +135,25 @@ impl AiPanel {
             .len();
         let can_train = positives >= 6 && negatives >= 6 && image_count >= 2;
         if ui
-            .add_enabled(can_train, egui::Button::new("Modell trainieren"))
+            .add_enabled(can_train, egui::Button::new(crate::text::t("Modell trainieren")))
             .clicked()
         {
             self.train();
         }
 
         if let Some(report) = &self.report {
-            ui.label(format!(
+            ui.label(tf!(
                 "Genauigkeit: {:.0} % (Training {:.0} %)",
+                "Accuracy: {:.0} % (training {:.0} %)",
                 report.accuracy * 100.0,
                 report.train_accuracy * 100.0
             ));
             ui.label(
-                egui::RichText::new(format!(
+                egui::RichText::new(tf!(
                     "Prüfbilder: {} Tröpfchen, {} andere",
-                    report.test_positives, report.test_negatives
+                    "Test images: {} droplets, {} other",
+                    report.test_positives,
+                    report.test_negatives
                 ))
                 .small(),
             );
@@ -144,19 +163,22 @@ impl AiPanel {
         let has_model = self.model.is_some();
         ui.add_enabled(
             has_model,
-            egui::Checkbox::new(&mut self.active, "Modell aktiv"),
+            egui::Checkbox::new(&mut self.active, crate::text::t("Modell aktiv")),
         );
         if has_model {
-            ui.add(egui::Slider::new(&mut self.threshold, 0.05..=0.95).text("Sicherheit"));
+            ui.add(
+                egui::Slider::new(&mut self.threshold, 0.05..=0.95)
+                    .text(crate::text::t("Sicherheit")),
+            );
         } else {
-            ui.label(egui::RichText::new("Noch kein Modell trainiert.").small());
+            ui.label(egui::RichText::new(crate::text::t("Noch kein Modell trainiert.")).small());
         }
 
         ui.add_space(6.0);
         if ui
             .add_enabled(
                 !self.samples.is_empty(),
-                egui::Button::new("Daten als CSV exportieren"),
+                egui::Button::new(crate::text::t("Daten als CSV exportieren")),
             )
             .clicked()
         {
@@ -164,12 +186,12 @@ impl AiPanel {
         }
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(has_model, egui::Button::new("Modell speichern"))
+                .add_enabled(has_model, egui::Button::new(crate::text::t("Modell speichern")))
                 .clicked()
             {
                 self.save_model();
             }
-            if ui.button("Modell laden").clicked() {
+            if ui.button(crate::text::t("Modell laden")).clicked() {
                 self.load_model();
             }
         });
@@ -213,11 +235,23 @@ impl AiPanel {
 
         let positives = self.samples.iter().filter(|sample| sample.label).count();
         let negatives = self.samples.len().saturating_sub(positives);
-        self.status = format!(
-            "Markiert: {kind} · {positives} Tröpfchen, {negatives} andere. Modell neu trainieren."
+        self.status = tf!(
+            "Markiert: {} · {} Tröpfchen, {} andere. Modell neu trainieren.",
+            "Labelled: {} · {} droplets, {} other. Train the model again.",
+            crate::text::t(match kind {
+                "Tröpfchen" => "Tröpfchen",
+                "kein Tröpfchen" => "kein Tröpfchen",
+                "Kern" => "Kern",
+                _ => "Artefakt",
+            }),
+            positives,
+            negatives
         );
         if let Err(error) = self.persist_samples() {
-            self.status = format!("{} Speichern fehlgeschlagen: {error}", self.status);
+            self.status = crate::text::error(&format!(
+                "{} Speichern fehlgeschlagen: {error}",
+                self.status
+            ));
         }
     }
 
@@ -227,36 +261,55 @@ impl AiPanel {
                 self.model = Some(report.model.clone());
                 self.report = Some(report);
                 if let Err(error) = self.persist_model() {
-                    self.status = format!("Modell trainiert, aber nicht gespeichert: {error}");
+                    self.status = tf!(
+                        "Modell trainiert, aber nicht gespeichert: {error}",
+                        "Model trained but not saved: {error}"
+                    );
                 } else if let Some(report) = &self.report {
-                    self.status = format!(
+                    self.status = tf!(
                         "Modell trainiert: {:.0} % Genauigkeit. Aktiviere es für den Filter.",
+                        "Model trained: {:.0} % accuracy. Activate it for the filter.",
                         report.accuracy * 100.0
                     );
                 }
             }
-            Err(error) => self.status = error,
+            Err(error) => self.status = crate::text::error(&error),
         }
     }
 
     fn export_csv(&mut self) {
+        let lang = crate::text::lang();
         let Some(path) = rfd::FileDialog::new()
-            .set_file_name("analizez_ki_daten.csv")
+            .set_file_name(if lang == Lang::En {
+                "analizez_ai_data.csv"
+            } else {
+                "analizez_ki_daten.csv"
+            })
             .add_filter("CSV", &["csv"])
             .save_file()
         else {
-            self.status = "Export abgebrochen.".to_string();
+            self.status = crate::text::t("Export abgebrochen.").to_string();
             return;
         };
 
-        let mut lines = vec![
-            "Bild;Klasse;Label;Flaeche;Durchmesser;Rundheit;Soliditaet;Rand;Mittelwert;Streuung;Ringkontrast"
-                .to_string(),
-        ];
+        let mut lines = vec![if lang == Lang::En {
+            "Image;Class;Label;Area;Diameter;Roundness;Solidity;Edge;Mean;Spread;Ring contrast".to_string()
+        } else {
+            "Bild;Klasse;Label;Flaeche;Durchmesser;Rundheit;Soliditaet;Rand;Mittelwert;Streuung;Ringkontrast".to_string()
+        }];
         for sample in &self.samples {
             let mut fields = vec![
                 sample.image.clone(),
-                sample.kind.clone(),
+                analizez_core::i18n::tr(
+                    lang,
+                    match sample.kind.as_str() {
+                        "Tröpfchen" => "Tröpfchen",
+                        "kein Tröpfchen" => "kein Tröpfchen",
+                        "Kern" => "Kern",
+                        _ => "Artefakt",
+                    },
+                )
+                .to_string(),
                 if sample.label { "1" } else { "0" }.to_string(),
             ];
             for value in sample.features {
@@ -267,21 +320,28 @@ impl AiPanel {
 
         let text = format!("\u{feff}{}", lines.join("\r\n"));
         match std::fs::write(&path, text) {
-            Ok(()) => self.status = format!("CSV gespeichert: {}", path.display()),
-            Err(error) => self.status = format!("CSV nicht gespeichert: {error}"),
+            Ok(()) => self.status = tf!(
+                "CSV gespeichert: {}",
+                "CSV saved: {}",
+                path.display()
+            ),
+            Err(error) => self.status = tf!(
+                "CSV nicht gespeichert: {error}",
+                "CSV not saved: {error}"
+            ),
         }
     }
 
     fn save_model(&mut self) {
         match self.persist_model() {
-            Ok(()) => self.status = "Modell gespeichert.".to_string(),
-            Err(error) => self.status = error,
+            Ok(()) => self.status = crate::text::t("Modell gespeichert.").to_string(),
+            Err(error) => self.status = crate::text::error(&error),
         }
     }
 
     fn load_model(&mut self) {
         let Some(directory) = data_dir() else {
-            self.status = "Kein Datenordner gefunden.".to_string();
+            self.status = crate::text::t("Kein Datenordner gefunden.").to_string();
             return;
         };
         match LogisticModel::load(&directory.join("model.json")) {
@@ -289,10 +349,16 @@ impl AiPanel {
                 self.model = Some(model);
                 self.report = None;
                 self.active = false;
-                self.status =
-                    "Modell geladen. Genauigkeit unbekannt; bitte neu prüfen.".to_string();
+                self.status = tf!(
+                    "Modell geladen. Genauigkeit unbekannt; bitte neu prüfen.",
+                    "Model loaded. Accuracy unknown; please check again."
+                )
+                .to_string();
             }
-            Err(error) => self.status = format!("Modell nicht geladen: {error}"),
+            Err(error) => self.status = tf!(
+                "Modell nicht geladen: {error}",
+                "Model not loaded: {error}"
+            ),
         }
     }
 

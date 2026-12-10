@@ -1,7 +1,9 @@
 //! Folder batch processing with progress and cancel.
 
 use crate::protocol::Protocol;
-use analizez_core::{analyze_with_intensity, image_stats, qc, read_metadata, Blob};
+use analizez_core::{
+    analyze_with_intensity, image_stats, qc, read_metadata, Blob, Lang,
+};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,7 +81,7 @@ impl BatchHandle {
     }
 }
 
-pub fn start(folder: &Path, protocol: Protocol) -> Result<BatchHandle, String> {
+pub fn start(folder: &Path, protocol: Protocol, lang: Lang) -> Result<BatchHandle, String> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
         .map_err(|error| format!("Ordner nicht lesbar: {error}"))?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -109,7 +111,7 @@ pub fn start(folder: &Path, protocol: Protocol) -> Result<BatchHandle, String> {
     let folder_owned = folder.to_path_buf();
 
     std::thread::spawn(move || {
-        let summary = run(files, &folder_owned, protocol, &thread_cancel, &tx);
+        let summary = run(files, &folder_owned, protocol, lang, &thread_cancel, &tx);
         match summary {
             Ok(summary) => {
                 let _ = tx.send(BatchEvent::Finished(summary));
@@ -134,17 +136,22 @@ fn run(
     files: Vec<PathBuf>,
     folder: &Path,
     protocol: Protocol,
+    lang: Lang,
     cancel: &AtomicBool,
     tx: &Sender<BatchEvent>,
 ) -> Result<BatchSummary, String> {
     let _ = folder;
     let mut summary = BatchSummary::default();
-    let mut object_rows = String::from(
-        "\u{FEFF}Bild;Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Schaetzung\r\n",
-    );
-    let mut image_rows = String::from(
-        "\u{FEFF}Bild;Gruppe;Anzahl;Mittelwert;Median;SD;CV_Prozent;D10;D50;D90;Bedeckung_Prozent;Dichte_pro_mm2;Massstab_um_px;Massstab_Quelle;QC;Fokus;Saettigung_Prozent;Randobjekte\r\n",
-    );
+    let mut object_rows = String::from(if lang == Lang::En {
+        "\u{FEFF}Image;No;X;Y;Diameter;Feret_min;Feret_max;Perimeter;Area;Roundness;Solidity;Aspect;Mean;Maximum;Integrated;Group;Estimated\r\n"
+    } else {
+        "\u{FEFF}Bild;Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Schaetzung\r\n"
+    });
+    let mut image_rows = String::from(if lang == Lang::En {
+        "\u{FEFF}Image;Group;Count;Mean;Median;SD;CV_percent;D10;D50;D90;Coverage_percent;Density_per_mm2;Scale_um_px;Scale_source;QC;Focus;Saturation_percent;Border_objects\r\n"
+    } else {
+        "\u{FEFF}Bild;Gruppe;Anzahl;Mittelwert;Median;SD;CV_Prozent;D10;D50;D90;Bedeckung_Prozent;Dichte_pro_mm2;Massstab_um_px;Massstab_Quelle;QC;Fokus;Saettigung_Prozent;Randobjekte\r\n"
+    });
 
     for (index, path) in files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -201,16 +208,22 @@ fn run(
         let quality = qc(&image, &result.blobs, scale.is_some());
         summary.images += 1;
         summary.objects += result.blobs.len();
+        let reason = if quality.flags.is_empty() {
+            analizez_core::i18n::qc_flag(lang, "keine Warnung")
+        } else {
+            quality
+                .flags
+                .iter()
+                .map(|flag| analizez_core::i18n::qc_flag(lang, flag))
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
         summary.items.push(BatchImage {
             name: name.clone(),
             path: path.clone(),
             grade: quality.grade,
-            grade_label: quality.grade_label().to_string(),
-            reason: if quality.flags.is_empty() {
-                "keine Warnung".to_string()
-            } else {
-                quality.flags.join("; ")
-            },
+            grade_label: analizez_core::i18n::grade(lang, quality.grade).to_string(),
+            reason: reason.clone(),
             objects: result.blobs.len(),
         });
 
@@ -230,7 +243,7 @@ fn run(
             num(stats.density_per_mm2, 1),
             scale.map(|value| num(value, 5)).unwrap_or_default(),
             csv(&scale_source),
-            quality.grade_label(),
+            analizez_core::i18n::grade(lang, quality.grade),
             num(quality.focus, 1),
             num(quality.saturated_percent, 2),
             quality.border_objects,

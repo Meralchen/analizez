@@ -26,6 +26,10 @@ impl Qc {
             _ => "rot",
         }
     }
+
+    pub fn grade_label_lang(&self, lang: crate::i18n::Lang) -> &'static str {
+        crate::i18n::grade(lang, self.grade)
+    }
 }
 
 pub fn qc(image: &RgbaImage, blobs: &[Blob], scale_present: bool) -> Qc {

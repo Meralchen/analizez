@@ -107,7 +107,13 @@ pub struct AnalysisResult {
     pub polarity: Polarity,
     pub split_count: usize,
     pub counts: Counts,
+    /// Number of work tiles. 1 means the full image was processed at once.
+    pub tiles: usize,
 }
+
+/// Images above this size use parallel tiles automatically.
+const AUTO_TILE_PIXELS: usize = 24_000_000;
+const TILE_ROWS: usize = 768;
 
 #[derive(Clone, Debug)]
 struct Component {
@@ -159,6 +165,17 @@ pub fn analyze(image: &RgbaImage, params: &Params) -> Result<AnalysisResult, Str
     analyze_with_intensity(image, None, params)
 }
 
+/// Force row tiles of `tile_rows` pixels. The result must be identical to the
+/// untiled path; the test below checks that.
+pub fn analyze_tiled(
+    image: &RgbaImage,
+    intensity: Option<&[f32]>,
+    params: &Params,
+    tile_rows: usize,
+) -> Result<AnalysisResult, String> {
+    analyze_inner(image, intensity, params, None, Some(tile_rows.max(16)))
+}
+
 /// `intensity` holds the original channel values (for example 16-bit data).
 /// When it is `None`, the 8-bit channel values are used.
 pub fn analyze_with_intensity(
@@ -166,7 +183,7 @@ pub fn analyze_with_intensity(
     intensity: Option<&[f32]>,
     params: &Params,
 ) -> Result<AnalysisResult, String> {
-    analyze_inner(image, intensity, params, None)
+    analyze_inner(image, intensity, params, None, None)
 }
 
 /// Like [`analyze_with_intensity`], but only pixels with `roi[i] != 0` are
@@ -177,7 +194,7 @@ pub fn analyze_with_roi(
     params: &Params,
     roi: &[u8],
 ) -> Result<AnalysisResult, String> {
-    analyze_inner(image, intensity, params, Some(roi))
+    analyze_inner(image, intensity, params, Some(roi), None)
 }
 
 fn analyze_inner(
@@ -185,6 +202,7 @@ fn analyze_inner(
     intensity: Option<&[f32]>,
     params: &Params,
     roi: Option<&[u8]>,
+    forced_tile_rows: Option<usize>,
 ) -> Result<AnalysisResult, String> {
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -201,17 +219,54 @@ fn analyze_inner(
     let n = w * h;
     let raw = image.as_raw();
 
-    let mut gray = Vec::with_capacity(n);
-    for i in 0..n {
-        let p = i * 4;
-        let r = raw[p] as f32;
-        let g = raw[p + 1] as f32;
-        let b = raw[p + 2] as f32;
-        gray.push(match params.channel {
-            Channel::Luma => 0.299 * r + 0.587 * g + 0.114 * b,
-            Channel::Red => r,
-            Channel::Green => g,
-            Channel::Blue => b,
+    let tile_rows = forced_tile_rows
+        .unwrap_or(if n >= AUTO_TILE_PIXELS { TILE_ROWS } else { 0 })
+        .min(h)
+        .max(0);
+    let tiles = if tile_rows == 0 {
+        1
+    } else {
+        (h + tile_rows - 1) / tile_rows
+    };
+
+    let mut gray = vec![0f32; n];
+    if tile_rows == 0 {
+        for i in 0..n {
+            let p = i * 4;
+            let r = raw[p] as f32;
+            let g = raw[p + 1] as f32;
+            let b = raw[p + 2] as f32;
+            gray[i] = match params.channel {
+                Channel::Luma => 0.299 * r + 0.587 * g + 0.114 * b,
+                Channel::Red => r,
+                Channel::Green => g,
+                Channel::Blue => b,
+            };
+        }
+    } else {
+        let channel = params.channel;
+        let chunks: Vec<&mut [f32]> = gray.chunks_mut(tile_rows * w).collect();
+        std::thread::scope(|scope| {
+            for (tile_index, chunk) in chunks.into_iter().enumerate() {
+                let y0 = tile_index * tile_rows;
+                scope.spawn(move || {
+                    for (row_index, row) in chunk.chunks_mut(w).enumerate() {
+                        let y = y0 + row_index;
+                        for (x, value) in row.iter_mut().enumerate() {
+                            let p = (y * w + x) * 4;
+                            let r = raw[p] as f32;
+                            let g = raw[p + 1] as f32;
+                            let b = raw[p + 2] as f32;
+                            *value = match channel {
+                                Channel::Luma => 0.299 * r + 0.587 * g + 0.114 * b,
+                                Channel::Red => r,
+                                Channel::Green => g,
+                                Channel::Blue => b,
+                            };
+                        }
+                    }
+                });
+            }
         });
     }
 
@@ -284,20 +339,46 @@ fn analyze_inner(
 
     let offset = params.threshold_offset as f32;
     let mut mask = vec![0u8; n];
-    if polarity == Polarity::Dark {
-        let limit = threshold as f32 + 1.0 + offset;
-        for i in 0..n {
-            if field[i] < limit {
-                mask[i] = 1;
+    if tile_rows == 0 {
+        if polarity == Polarity::Dark {
+            let limit = threshold as f32 + 1.0 + offset;
+            for i in 0..n {
+                if field[i] < limit {
+                    mask[i] = 1;
+                }
+            }
+        } else {
+            let limit = threshold as f32 - offset;
+            for i in 0..n {
+                if field[i] > limit {
+                    mask[i] = 1;
+                }
             }
         }
     } else {
-        let limit = threshold as f32 - offset;
-        for i in 0..n {
-            if field[i] > limit {
-                mask[i] = 1;
+        let dark = polarity == Polarity::Dark;
+        let limit = if dark {
+            threshold as f32 + 1.0 + offset
+        } else {
+            threshold as f32 - offset
+        };
+        let chunks: Vec<&mut [u8]> = mask.chunks_mut(tile_rows * w).collect();
+        std::thread::scope(|scope| {
+            for (tile_index, chunk) in chunks.into_iter().enumerate() {
+                let start = tile_index * tile_rows * w;
+                let field = &field[start..start + chunk.len()];
+                scope.spawn(move || {
+                    for (value, source) in chunk.iter_mut().zip(field.iter()) {
+                        let on = if dark {
+                            *source < limit
+                        } else {
+                            *source > limit
+                        };
+                        *value = on as u8;
+                    }
+                });
             }
-        }
+        });
     }
 
     fill_holes(&mut mask, w, h);
@@ -388,16 +469,39 @@ fn analyze_inner(
         });
     }
 
-    let mut measured: Vec<Shape> = Vec::new();
-    for comp in &components {
-        if comp.area < 4 {
-            continue;
+    let measured: Vec<Shape> = if tiles > 1 && components.len() > 1 {
+        let per_tile = (components.len() + tiles - 1) / tiles;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for chunk in components.chunks(per_tile) {
+                let labels = &labels;
+                let intensity = &intensity;
+                handles.push(scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter(|comp| comp.area >= 4 && comp.area as f64 <= n as f64 * 0.55)
+                        .map(|comp| measure_global(labels, w, h, comp, intensity))
+                        .collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().unwrap_or_default())
+                .collect()
+        })
+    } else {
+        let mut measured = Vec::new();
+        for comp in &components {
+            if comp.area < 4 {
+                continue;
+            }
+            if comp.area as f64 > n as f64 * 0.55 {
+                continue;
+            }
+            measured.push(measure_global(&labels, w, h, comp, intensity));
         }
-        if comp.area as f64 > n as f64 * 0.55 {
-            continue;
-        }
-        measured.push(measure_global(&labels, w, h, comp, intensity));
-    }
+        measured
+    };
 
     let mut areas: Vec<f32> = measured.iter().map(|shape| shape.area).collect();
     let median_area = median(&mut areas);
@@ -484,6 +588,7 @@ fn analyze_inner(
         polarity,
         split_count,
         counts,
+        tiles,
     })
 }
 
@@ -1508,6 +1613,44 @@ mod tests {
     fn empty_image_is_an_error() {
         let img = RgbaImage::new(0, 0);
         assert!(analyze(&img, &Params::default()).is_err());
+    }
+
+    #[test]
+    fn tiled_analysis_is_identical_to_the_full_image() {
+        let mut img = white(512, 384);
+        for (x, y, r) in [
+            (70, 60, 9),
+            (180, 90, 14),
+            (300, 70, 7),
+            (420, 150, 18),
+            (90, 280, 12),
+            (260, 260, 20),
+            (410, 310, 10),
+        ] {
+            circle(&mut img, x, y, r, [35, 35, 35, 255]);
+        }
+        let params = Params {
+            min_d: 2.0,
+            ..Default::default()
+        };
+        let full = analyze(&img, &params).expect("full");
+        let tiled = analyze_tiled(&img, None, &params, 64).expect("tiled");
+        assert_eq!(tiled.tiles, 6);
+        assert_eq!(full.mask, tiled.mask);
+        assert_eq!(full.threshold, tiled.threshold);
+        assert_eq!(full.polarity, tiled.polarity);
+        assert_eq!(full.split_count, tiled.split_count);
+        assert_eq!(full.blobs.len(), tiled.blobs.len());
+        for (a, b) in full.blobs.iter().zip(tiled.blobs.iter()) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.area, b.area);
+            assert_eq!(a.cx, b.cx);
+            assert_eq!(a.cy, b.cy);
+            assert_eq!(a.d_eq, b.d_eq);
+            assert_eq!(a.roundness, b.roundness);
+            assert_eq!(a.solidity, b.solidity);
+            assert_eq!(a.estimated, b.estimated);
+        }
     }
 
     #[test]

@@ -4,8 +4,10 @@ pub mod blind;
 pub mod classifier;
 pub mod cloud;
 pub mod demo;
+pub mod example;
 pub mod fiji_csv;
 pub mod flat_field;
+pub mod i18n;
 pub mod imagej_roi;
 pub mod measure;
 pub mod metadata;
@@ -17,18 +19,19 @@ pub mod roi;
 pub mod stats;
 
 pub use analysis::{
-    analyze, analyze_with_intensity, analyze_with_roi, AnalysisResult, Blob, Channel, Counts, Params,
-    Polarity,
+    analyze, analyze_tiled, analyze_with_intensity, analyze_with_roi, AnalysisResult, Blob, Channel,
+    Counts, Params, Polarity,
 };
 pub use align::{best_shift, shift};
 pub use fiji_csv::FijiTable;
 pub use flat_field::{flat_field, flat_field_gray};
+pub use i18n::Lang;
 pub use imagej_roi::imagej_roi_zip;
-pub use methods::methods_text;
+pub use methods::{methods_text, methods_text_lang};
 pub use projection::{project, volume_um3, Projection};
 pub use qc::{qc, Qc};
 pub use repeat::{compare, fingerprint, RepeatReport};
-pub use roi::{rasterize, Roi, Shape};
+pub use roi::{rasterize, Roi, RoiHistory, RoiSnapshot, Shape};
 pub use stats::{
     boxplot_image, boxplot_png, compare as compare_groups, Comparison, GroupStats,
 };

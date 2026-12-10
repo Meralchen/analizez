@@ -9,6 +9,49 @@ pub enum Shape {
     Polygon(Vec<(f32, f32)>),
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct RoiSnapshot {
+    pub rois: Vec<Roi>,
+    pub deleted: Vec<Roi>,
+}
+
+/// Bounded undo stack for the ROI list. The caller records before each edit.
+#[derive(Debug)]
+pub struct RoiHistory {
+    past: Vec<RoiSnapshot>,
+    limit: usize,
+}
+
+impl Default for RoiHistory {
+    fn default() -> Self {
+        Self {
+            past: Vec::new(),
+            limit: 50,
+        }
+    }
+}
+
+impl RoiHistory {
+    pub fn record(&mut self, snapshot: RoiSnapshot) {
+        self.past.push(snapshot);
+        if self.past.len() > self.limit {
+            self.past.remove(0);
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn undo(&mut self) -> Option<RoiSnapshot> {
+        self.past.pop()
+    }
+
+    pub fn clear(&mut self) {
+        self.past.clear();
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Roi {
     pub shape: Shape,
@@ -204,6 +247,36 @@ mod tests {
         };
         assert_eq!(roi.area_px(10, 10), 25);
         assert_eq!(roi.bounds(), (2.0, 3.0, 5.0, 5.0));
+    }
+
+    #[test]
+    fn roi_undo_restores_the_previous_list() {
+        let first = Roi {
+            shape: Shape::Rect {
+                x0: 1.0,
+                y0: 1.0,
+                x1: 3.0,
+                y1: 3.0,
+            },
+            exclude: false,
+        };
+        let mut history = RoiHistory::default();
+        history.record(RoiSnapshot {
+            rois: Vec::new(),
+            deleted: Vec::new(),
+        });
+        history.record(RoiSnapshot {
+            rois: vec![first.clone()],
+            deleted: Vec::new(),
+        });
+        assert!(history.can_undo());
+        let restored = history.undo().expect("undo");
+        assert_eq!(restored.rois.len(), 1);
+        assert!(!restored.rois[0].exclude);
+        assert!(restored.deleted.is_empty());
+        let empty = history.undo().expect("undo twice");
+        assert!(empty.rois.is_empty());
+        assert!(history.undo().is_none());
     }
 
     #[test]

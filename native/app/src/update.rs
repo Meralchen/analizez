@@ -77,16 +77,16 @@ impl UpdateChecker {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, current: &str) {
         ui.separator();
-        ui.label(egui::RichText::new("APP").size(10.0).strong());
-        ui.label(format!("Alpha v{current} · nativ"));
+        ui.label(egui::RichText::new(crate::text::t("APP")).size(10.0).strong());
+        ui.label(tf!("Alpha v{} · nativ", "Alpha v{} · native", current));
         let checking = self.rx.is_some();
         if ui
             .add_enabled(
                 !checking,
                 egui::Button::new(if checking {
-                    "Suche …"
+                    crate::text::t("Suche …")
                 } else {
-                    "Nach Update suchen"
+                    crate::text::t("Nach Update suchen")
                 }),
             )
             .clicked()
@@ -95,25 +95,32 @@ impl UpdateChecker {
         }
         match &self.state {
             UpdateState::Idle => {
-                ui.label(egui::RichText::new("Noch nicht geprüft.").small().weak());
+                ui.label(egui::RichText::new(crate::text::t("Noch nicht geprüft.")).small().weak());
             }
             UpdateState::Checking => {
-                ui.label("Suche nach Update …");
+                ui.label(crate::text::t("Suche nach Update …"));
             }
             UpdateState::UpToDate => {
-                ui.label("Du hast die neueste Version.");
+                ui.label(crate::text::t("Du hast die neueste Version."));
             }
             UpdateState::Available(info) => {
                 ui.colored_label(
                     egui::Color32::from_rgb(16, 185, 129),
-                    format!("Version {} ist verfügbar.", info.version),
+                    tf!(
+                        "Version {} ist verfügbar.",
+                        "Version {} is available.",
+                        info.version
+                    ),
                 );
-                if ui.button("Release öffnen").clicked() {
+                if ui.button(crate::text::t("Release öffnen")).clicked() {
                     let _ = webbrowser::open(&info.url);
                 }
             }
             UpdateState::Error(error) => {
-                ui.colored_label(egui::Color32::from_rgb(190, 80, 60), error);
+                ui.colored_label(
+                    egui::Color32::from_rgb(190, 80, 60),
+                    crate::text::error(error),
+                );
             }
         }
     }

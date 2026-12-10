@@ -21,6 +21,7 @@ pub(crate) fn alpha() -> &'static str {
 }
 const THEME_KEY: &str = "analizez-theme";
 const SESSION_KEY: &str = "analizez-session";
+const LANGUAGE_KEY: &str = "analizez-language";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Session {
@@ -102,6 +103,20 @@ pub struct App {
     batch_items: Vec<batch::BatchImage>,
     qc_only_problems: bool,
     undo_params: Option<Params>,
+    lang: analizez_core::Lang,
+    example: Option<ExampleRun>,
+    example_index: usize,
+}
+
+#[derive(Clone, Debug)]
+struct ExampleRun {
+    name: String,
+    index: usize,
+    expected: usize,
+    measured: usize,
+    expected_um: f32,
+    measured_um: f32,
+    passed: bool,
 }
 
 impl App {
@@ -112,6 +127,12 @@ impl App {
             .map(|value| value == "dark")
             .unwrap_or(false);
 
+        let lang = cc
+            .storage
+            .and_then(|storage| storage.get_string(LANGUAGE_KEY))
+            .map(|value| analizez_core::Lang::from_code(&value))
+            .unwrap_or(analizez_core::Lang::De);
+        crate::text::set_lang(lang);
         let session: Session = cc
             .storage
             .and_then(|storage| storage.get_string(SESSION_KEY))
@@ -127,7 +148,7 @@ impl App {
             params: session.params.unwrap_or_default(),
             image: None,
             ai: AiPanel::new(),
-            status: "Bild laden, um zu starten.".to_string(),
+            status: crate::text::t("Bild laden, um zu starten.").to_string(),
             scale_input: String::new(),
             calib_length: String::new(),
             min_size_text: String::new(),
@@ -174,6 +195,9 @@ impl App {
             batch_items: Vec::new(),
             qc_only_problems: false,
             undo_params: None,
+            lang,
+            example: None,
+            example_index: 0,
         };
         app.apply_theme(&cc.egui_ctx);
         if let Some(path) = saved_path {
@@ -247,23 +271,46 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("analizez").size(23.0).strong());
                         ui.label(
-                            RichText::new("Fettkugeln und Partikel in Mikroskopbildern messen")
-                                .small()
-                                .weak(),
+                            RichText::new(crate::text::t(
+                                "Fettkugeln und Partikel in Mikroskopbildern messen",
+                            ))
+                            .small()
+                            .weak(),
                         );
                     });
                     ui.add_space(20.0);
-                    ui.selectable_value(&mut self.tab, Tab::Analyse, "Analyse");
-                    ui.selectable_value(&mut self.tab, Tab::Ki, "KI");
-                    ui.selectable_value(&mut self.tab, Tab::Qc, "Stapel-QC");
+                    ui.selectable_value(
+                        &mut self.tab,
+                        Tab::Analyse,
+                        crate::text::t("Analyse"),
+                    );
+                    ui.selectable_value(&mut self.tab, Tab::Ki, crate::text::t("KI"));
+                    ui.selectable_value(
+                        &mut self.tab,
+                        Tab::Qc,
+                        crate::text::t("Stapel-QC"),
+                    );
+                    ui.separator();
+                    if ui
+                        .selectable_label(self.lang == analizez_core::Lang::De, "DE")
+                        .clicked()
+                    {
+                        self.set_language(analizez_core::Lang::De);
+                    }
+                    if ui
+                        .selectable_label(self.lang == analizez_core::Lang::En, "EN")
+                        .clicked()
+                    {
+                        self.set_language(analizez_core::Lang::En);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .button(if self.dark { "☀" } else { "☾" })
-                            .on_hover_text(if self.dark {
+                            .on_hover_text(crate::text::t(if self.dark {
                                 "Helles Design"
                             } else {
                                 "Dunkles Design"
-                            })
+                            }))
                             .clicked()
                         {
                             self.dark = !self.dark;
@@ -289,17 +336,21 @@ impl App {
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        section_title(ui, "BILD");
-                        if ui.button("Bild wählen …").clicked() {
+                        section_title(ui, crate::text::t("BILD"));
+                        if ui.button(crate::text::t("Bild wählen …")).clicked() {
                             self.pick_image(ctx);
                         }
                         ui.add_space(2.0);
-                        if ui.button("Beispielbild laden").clicked() {
+                        if ui.button(crate::text::t("Beispielbild laden")).clicked() {
                             self.load_demo(ctx);
+                        }
+                        if ui.button(crate::text::t("Beispiel laden")).clicked() {
+                            let next = (self.example_index + 1) % 3;
+                            self.load_example(ctx, next);
                         }
                         if self.image.is_some() {
                             ui.add_space(2.0);
-                            if ui.button("Zurücksetzen").clicked() {
+                            if ui.button(crate::text::t("Zurücksetzen")).clicked() {
                                 self.clear();
                             }
                             if let Some(image) = &self.image {
@@ -310,9 +361,9 @@ impl App {
                                 if ui
                                     .add(
                                         egui::Slider::new(&mut page, 1..=self.pages)
-                                            .text("Ebene"),
+                                            .text(crate::text::t("Ebene")),
                                     )
-                                    .on_hover_text("Z-Stapel oder Kanal: eine Ebene auswählen")
+                                    .on_hover_text(crate::text::t("Z-Stapel oder Kanal: eine Ebene auswählen"))
                                     .changed()
                                 {
                                     self.page = page.saturating_sub(1);
@@ -329,10 +380,10 @@ impl App {
                                     .weak(),
                                 );
                                 ui.horizontal(|ui| {
-                                    if ui.button("Max-Projektion").clicked() {
+                                    if ui.button(crate::text::t("Max-Projektion")).clicked() {
                                         self.project_stack(ctx, analizez_core::Projection::Maximum);
                                     }
-                                    if ui.button("Summen-Projektion").clicked() {
+                                    if ui.button(crate::text::t("Summen-Projektion")).clicked() {
                                         self.project_stack(ctx, analizez_core::Projection::Sum);
                                     }
                                 });
@@ -340,14 +391,14 @@ impl App {
                         }
 
                         ui.separator();
-                        section_title(ui, "MASSSTAB");
+                        section_title(ui, crate::text::t("MASSSTAB"));
                         ui.horizontal(|ui| {
-                            ui.label("µm pro Pixel");
+                            ui.label(crate::text::t("µm pro Pixel"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.scale_input)
                                     .desired_width(78.0),
                             );
-                            if ui.button("Übernehmen").clicked() {
+                            if ui.button(crate::text::t("Übernehmen")).clicked() {
                                 self.apply_scale_text(ctx);
                             }
                         });
@@ -357,15 +408,15 @@ impl App {
                             } else {
                                 image.scale_source.as_str()
                             };
-                            ui.label(RichText::new(source).small().weak());
+                            ui.label(RichText::new(scale_source_label(source)).small().weak());
                         }
                         let calibrating =
                             self.image.as_ref().is_some_and(|image| image.calibrating);
                         ui.horizontal(|ui| {
-                            if ui.button("Maßstab zeichnen").clicked() {
+                            if ui.button(crate::text::t("Maßstab zeichnen")).clicked() {
                                 self.start_calibration();
                             }
-                            if calibrating && ui.button("Abbruch").clicked() {
+                            if calibrating && ui.button(crate::text::t("Abbruch")).clicked() {
                                 self.cancel_calibration();
                             }
                         });
@@ -380,25 +431,27 @@ impl App {
                                     .small(),
                                 );
                                 let readout = match image.calib_points.len() {
-                                    0 => "Punkt 1 von 2 setzen.".to_string(),
-                                    1 => "Punkt 1 gesetzt. Jetzt Punkt 2 setzen.".to_string(),
+                                    0 => crate::text::t("Punkt 1 von 2 setzen.").to_string(),
+                                    1 => crate::text::t("Punkt 1 gesetzt. Jetzt Punkt 2 setzen.")
+                                        .to_string(),
                                     _ => {
                                         let a = image.calib_points[0];
                                         let b = image.calib_points[1];
-                                        format!(
+                                        tf!(
                                             "Strecke: {:.1} px. Länge in µm eintragen.",
+                                            "Distance: {:.1} px. Enter the length in µm.",
                                             (b - a).length()
                                         )
                                     }
                                 };
                                 ui.label(RichText::new(readout).small().monospace());
                                 ui.horizontal(|ui| {
-                                    ui.label("Strecke in µm");
+                                    ui.label(crate::text::t("Strecke in µm"));
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.calib_length)
                                             .desired_width(70.0),
                                     );
-                                    if ui.button("Setzen").clicked() {
+                                    if ui.button(crate::text::t("Setzen")).clicked() {
                                         self.apply_calibration(ctx);
                                     }
                                 });
@@ -433,19 +486,23 @@ impl App {
                                                 "{} · {:.4} µm/px{}",
                                                 source,
                                                 scale,
-                                                if high { " · aus Text" } else { " · prüfen" }
+                                                if high {
+                                                    crate::text::t(" · aus Text")
+                                                } else {
+                                                    crate::text::t(" · prüfen")
+                                                }
                                             ))
                                             .small()
                                             .weak(),
                                         );
-                                        if ui.button("Übernehmen").clicked() {
+                                        if ui.button(crate::text::t("Übernehmen")).clicked() {
                                             self.apply_scale(Some(scale), &source, ctx, true);
                                         }
                                     });
                                 }
                             }
                             if !rows.is_empty() {
-                                egui::CollapsingHeader::new("Bilddetails")
+                                egui::CollapsingHeader::new(crate::text::t("Bilddetails"))
                                     .default_open(false)
                                     .show(ui, |ui| {
                                         for (key, value) in rows {
@@ -467,7 +524,11 @@ impl App {
                             }
                             if let Some(magnification) = magnification {
                                 ui.label(
-                                    RichText::new(format!("Vergrößerung {magnification}×"))
+                                    RichText::new(tf!(
+                                        "Vergrößerung {}×",
+                                        "Magnification {}×",
+                                        magnification
+                                    ))
                                         .small()
                                         .weak(),
                                 );
@@ -475,11 +536,11 @@ impl App {
                         }
 
                         ui.separator();
-                        section_title(ui, "ROI");
+                        section_title(ui, crate::text::t("ROI"));
                         let tool = self.image.as_ref().and_then(|image| image.roi_tool);
                         ui.horizontal(|ui| {
                             if ui
-                                .selectable_label(tool == Some(RoiTool::Rect), "Rechteck")
+                                .selectable_label(tool == Some(RoiTool::Rect), crate::text::t("Rechteck"))
                                 .clicked()
                             {
                                 if let Some(image) = &mut self.image {
@@ -487,7 +548,7 @@ impl App {
                                 }
                             }
                             if ui
-                                .selectable_label(tool == Some(RoiTool::Ellipse), "Ellipse")
+                                .selectable_label(tool == Some(RoiTool::Ellipse), crate::text::t("Ellipse"))
                                 .clicked()
                             {
                                 if let Some(image) = &mut self.image {
@@ -495,7 +556,7 @@ impl App {
                                 }
                             }
                             if ui
-                                .selectable_label(tool == Some(RoiTool::Freehand), "Freihand")
+                                .selectable_label(tool == Some(RoiTool::Freehand), crate::text::t("Freihand"))
                                 .clicked()
                             {
                                 if let Some(image) = &mut self.image {
@@ -506,10 +567,10 @@ impl App {
                         });
                         if tool.is_some() {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut self.roi_exclude, "Als Ausschlussfläche");
+                                ui.checkbox(&mut self.roi_exclude, crate::text::t("Als Ausschlussfläche"));
                                 if let Some(image) = &mut self.image {
                                     image.roi_exclude = self.roi_exclude;
-                                    if ui.button("Fertig").clicked() {
+                                    if ui.button(crate::text::t("Fertig")).clicked() {
                                         image.roi_tool = None;
                                         image.roi_freehand_clear();
                                     }
@@ -531,7 +592,7 @@ impl App {
                         let mut clear = false;
                         if let Some(image) = &self.image {
                             if image.rois.is_empty() {
-                                ui.label(RichText::new("Keine Region gesetzt.").small().weak());
+                                ui.label(RichText::new(crate::text::t("Keine Region gesetzt.")).small().weak());
                             }
                             ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
                                 for (index, roi) in image.rois.iter().enumerate() {
@@ -549,7 +610,7 @@ impl App {
                                         {
                                             select = Some(index);
                                         }
-                                        if ui.small_button("×").on_hover_text("Region löschen").clicked() {
+                                        if ui.small_button("×").on_hover_text(crate::text::t("Region löschen")).clicked() {
                                             delete = Some(index);
                                         }
                                         if roi.exclude {
@@ -562,8 +623,9 @@ impl App {
                             clear = !image.rois.is_empty();
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Region wiederherstellen").clicked() && restore {
+                            if ui.button(crate::text::t("Region wiederherstellen")).clicked() && restore {
                                 if let Some(image) = &mut self.image {
+                                    image.record_roi_state();
                                     if let Some(roi) = image.deleted_rois.pop() {
                                         let area = roi.area_px(image.original.0, image.original.1);
                                         image.roi_areas.push(area);
@@ -573,8 +635,9 @@ impl App {
                                 }
                                 self.run_analysis(ctx);
                             }
-                            if ui.button("Alle löschen").clicked() && clear {
+                            if ui.button(crate::text::t("Alle löschen")).clicked() && clear {
                                 if let Some(image) = &mut self.image {
+                                    image.record_roi_state();
                                     image.deleted_rois.append(&mut image.rois);
                                     image.roi_areas.clear();
                                     image.selected_roi = None;
@@ -587,6 +650,7 @@ impl App {
                         }
                         if let Some(index) = delete {
                             if let Some(image) = &mut self.image {
+                                image.record_roi_state();
                                 if index < image.rois.len() {
                                     image.deleted_rois.push(image.rois.remove(index));
                                 }
@@ -598,22 +662,25 @@ impl App {
                             self.run_analysis(ctx);
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Maske PNG").clicked() {
+                            if ui.button(crate::text::t("Maske PNG")).clicked() {
                                 self.export_roi_mask(false);
                             }
-                            if ui.button("Maske TIFF").clicked() {
+                            if ui.button(crate::text::t("Maske TIFF")).clicked() {
                                 self.export_roi_mask(true);
                             }
-                            if ui.button("ROIs als ZIP").clicked() {
+                            if ui.button(crate::text::t("ROIs als ZIP")).clicked() {
                                 self.export_roi_zip();
                             }
                         });
 
                         ui.separator();
-                        section_title(ui, "FLAT-FIELD");
+                        section_title(ui, crate::text::t("FLAT-FIELD"));
                         let mut flat = self.flat_field;
                         if ui
-                            .checkbox(&mut flat, "Hintergrund beleuchten (Flat-Field)")
+                            .checkbox(
+                                &mut flat,
+                                crate::text::t("Hintergrund beleuchten (Flat-Field)"),
+                            )
                             .changed()
                         {
                             self.flat_field = flat;
@@ -626,7 +693,7 @@ impl App {
                         if ui
                             .add_sized(
                                 [220.0, 22.0],
-                                egui::Button::new("Vorschau vorher/nachher"),
+                                egui::Button::new(crate::text::t("Vorschau vorher/nachher")),
                             )
                             .clicked()
                         {
@@ -634,14 +701,18 @@ impl App {
                         }
 
                         ui.separator();
-                        section_title(ui, "VOLUMEN (Z-STAPEL)");
+                        section_title(ui, crate::text::t("VOLUMEN (Z-STAPEL)"));
                         ui.label(
-                            RichText::new(format!("Ebenen in der Datei: {}", self.pages))
+                            RichText::new(tf!(
+                                "Ebenen in der Datei: {}",
+                                "Planes in the file: {}",
+                                self.pages
+                            ))
                                 .small()
                                 .weak(),
                         );
                         ui.horizontal(|ui| {
-                            ui.label("Schichtdicke");
+                            ui.label(crate::text::t("Schichtdicke"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.slice_input)
                                     .desired_width(64.0)
@@ -653,7 +724,7 @@ impl App {
                                 .and_then(|image| image.meta.as_ref())
                                 .and_then(|meta| meta.slice_um)
                             {
-                                if ui.small_button("aus Metadaten").clicked() {
+                                if ui.small_button(crate::text::t("aus Metadaten")).clicked() {
                                     self.slice_input = fmt_input(slice);
                                 }
                             }
@@ -677,10 +748,10 @@ impl App {
                         }
 
                         ui.separator();
-                        section_title(ui, "ERKENNUNG");
+                        section_title(ui, crate::text::t("ERKENNUNG"));
                         let mut rerun = false;
                         ui.horizontal(|ui| {
-                            ui.label("Kontrast");
+                            ui.label(crate::text::t("Kontrast"));
                             egui::ComboBox::from_id_salt("polarity")
                                 .selected_text(polarity_label(&self.params.polarity))
                                 .show_ui(ui, |ui| {
@@ -719,7 +790,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Slider::new(&mut self.params.threshold_offset, -40..=40)
-                                    .text("Schwelle"),
+                                    .text(crate::text::t("Schwelle")),
                             )
                             .changed()
                         {
@@ -731,7 +802,7 @@ impl App {
                             .map(|image| image.unit())
                             .unwrap_or("px");
                         ui.horizontal(|ui| {
-                            ui.label("Min.");
+                            ui.label(crate::text::t("Min."));
                             let response = ui.add(
                                 egui::TextEdit::singleline(&mut self.min_size_text)
                                     .desired_width(62.0),
@@ -744,7 +815,7 @@ impl App {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Max.");
+                            ui.label(crate::text::t("Max."));
                             let response = ui.add(
                                 egui::TextEdit::singleline(&mut self.max_size_text)
                                     .desired_width(62.0),
@@ -759,10 +830,10 @@ impl App {
                         if ui
                             .add(
                                 egui::Slider::new(&mut self.params.min_round, 0.0..=0.95)
-                                    .text("Rundheit")
+                                    .text(crate::text::t("Rundheit"))
                                     .max_decimals(2),
                             )
-                            .on_hover_text("1 = Kreis; kleinere Werte lassen unregelmäßige Objekte zu")
+                            .on_hover_text(crate::text::t("1 = Kreis; kleinere Werte lassen unregelmäßige Objekte zu"))
                             .changed()
                         {
                             rerun = true;
@@ -770,10 +841,10 @@ impl App {
                         if ui
                             .add(
                                 egui::Slider::new(&mut self.params.min_solidity, 0.0..=1.0)
-                                    .text("Solidität")
+                                    .text(crate::text::t("Solidität"))
                                     .max_decimals(2),
                             )
-                            .on_hover_text("Fläche geteilt durch die Fläche der konvexen Hülle; 1 = kompakt")
+                            .on_hover_text(crate::text::t("Fläche geteilt durch die Fläche der konvexen Hülle; 1 = kompakt"))
                             .changed()
                         {
                             rerun = true;
@@ -781,16 +852,16 @@ impl App {
                         if ui
                             .add(
                                 egui::Slider::new(&mut self.params.max_aspect, 0.0..=8.0)
-                                    .text("Max. Seitenverhältnis (0 = aus)")
+                                    .text(crate::text::t("Max. Seitenverhältnis (0 = aus)"))
                                     .max_decimals(1),
                             )
-                            .on_hover_text("Feret max geteilt durch Feret min; kleine Werte fordern runde Objekte")
+                            .on_hover_text(crate::text::t("Feret max geteilt durch Feret min; kleine Werte fordern runde Objekte"))
                             .changed()
                         {
                             rerun = true;
                         }
                         ui.horizontal(|ui| {
-                            ui.label("Kanal");
+                            ui.label(crate::text::t("Kanal"));
                             egui::ComboBox::from_id_salt("channel")
                                 .selected_text(channel_label(&self.params.channel))
                                 .show_ui(ui, |ui| {
@@ -814,7 +885,10 @@ impl App {
                                 });
                         });
                         if ui
-                            .checkbox(&mut self.params.split, "Zusammenklebende Kügelchen trennen")
+                            .checkbox(
+                                &mut self.params.split,
+                                crate::text::t("Zusammenklebende Kügelchen trennen"),
+                            )
                             .changed()
                         {
                             rerun = true;
@@ -822,7 +896,7 @@ impl App {
                         if ui
                             .checkbox(
                                 &mut self.params.flatten,
-                                "Unruhigen Hintergrund ausgleichen",
+                                crate::text::t("Unruhigen Hintergrund ausgleichen"),
                             )
                             .changed()
                         {
@@ -831,13 +905,13 @@ impl App {
                         if ui
                             .checkbox(
                                 &mut self.params.exclude_border,
-                                "Angeschnittene Kügelchen am Rand auslassen",
+                                crate::text::t("Angeschnittene Kügelchen am Rand auslassen"),
                             )
                             .changed()
                         {
                             rerun = true;
                         }
-                        if ui.button("Standard").clicked() {
+                        if ui.button(crate::text::t("Standard")).clicked() {
                             self.reset_params(ctx);
                         }
                         if rerun {
@@ -849,14 +923,14 @@ impl App {
                         self.protocol_ui(ui, ctx);
 
                         ui.separator();
-                        section_title(ui, "ANSICHT");
-                        ui.checkbox(&mut self.show_mask, "Schwellenfläche (gelb)");
-                        ui.checkbox(&mut self.show_cloud, "Wolkenkarte (blau)");
-                        ui.checkbox(&mut self.show_ids, "Nummern anzeigen");
+                        section_title(ui, crate::text::t("ANSICHT"));
+                        ui.checkbox(&mut self.show_mask, crate::text::t("Schwellenfläche (gelb)"));
+                        ui.checkbox(&mut self.show_cloud, crate::text::t("Wolkenkarte (blau)"));
+                        ui.checkbox(&mut self.show_ids, crate::text::t("Nummern anzeigen"));
                         if ui
                             .add(
                                 egui::Slider::new(&mut self.zoom, 100.0..=400.0)
-                                    .text("Zoom")
+                                    .text(crate::text::t("Zoom"))
                                     .max_decimals(0),
                             )
                             .changed()
@@ -892,7 +966,7 @@ impl App {
     fn qc_overview_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("QC-Übersicht").size(20.0).strong());
+            ui.label(RichText::new(crate::text::t("QC-Übersicht")).size(20.0).strong());
             if !self.batch_items.is_empty() {
                 let red = self.batch_items.iter().filter(|item| item.grade >= 2).count();
                 let yellow = self
@@ -901,8 +975,9 @@ impl App {
                     .filter(|item| item.grade == 1)
                     .count();
                 ui.label(
-                    RichText::new(format!(
+                    RichText::new(tf!(
                         "{} Bilder · {} rot · {} gelb",
+                        "{} images · {} red · {} yellow",
                         self.batch_items.len(),
                         red,
                         yellow
@@ -913,18 +988,18 @@ impl App {
             }
         });
         ui.label(
-            RichText::new("Ampel pro Bild. Klick auf den Namen öffnet das Bild.")
+            RichText::new(crate::text::t("Ampel pro Bild. Klick auf den Namen öffnet das Bild."))
                 .small()
                 .weak(),
         );
         if self.batch_items.is_empty() {
             ui.add_space(12.0);
-            ui.label("Noch keine Stapelauswertung. Links unter Stapelverarbeitung einen Ordner starten.");
+            ui.label(crate::text::t("Noch keine Stapelauswertung. Links unter Stapelverarbeitung einen Ordner starten."));
             return;
         }
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.qc_only_problems, "Nur problematische Bilder");
-            if ui.button("Alle anzeigen").clicked() {
+            ui.checkbox(&mut self.qc_only_problems, crate::text::t("Nur problematische Bilder"));
+            if ui.button(crate::text::t("Alle anzeigen")).clicked() {
                 self.qc_only_problems = false;
             }
         });
@@ -935,11 +1010,11 @@ impl App {
                 .striped(true)
                 .num_columns(5)
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Ampel").strong());
-                    ui.label(RichText::new("Bild").strong());
-                    ui.label(RichText::new("Objekte").strong());
-                    ui.label(RichText::new("Grund / Warnung").strong());
-                    ui.label(RichText::new("Ordner").strong());
+                    ui.label(RichText::new(crate::text::t("Ampel")).strong());
+                    ui.label(RichText::new(crate::text::t("Bild")).strong());
+                    ui.label(RichText::new(crate::text::t("Objekte")).strong());
+                    ui.label(RichText::new(crate::text::t("Grund / Warnung")).strong());
+                    ui.label(RichText::new(crate::text::t("Ordner")).strong());
                     ui.end_row();
                     for item in &self.batch_items {
                         if self.qc_only_problems && item.grade == 0 {
@@ -953,16 +1028,17 @@ impl App {
                         let (dot, response) =
                             ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
                         ui.painter().circle_filled(dot.center(), 6.0, color);
-                        response.on_hover_text(&item.grade_label);
+                        response.on_hover_text(crate::text::grade(item.grade));
                         if ui.link(&item.name).clicked() {
                             open = Some(item.path.clone());
                         }
                         ui.label(item.objects.to_string());
+                        let reason = crate::text::qc_flag(&item.reason);
                         ui.label(
                             RichText::new(if item.grade >= 2 {
-                                format!("rot: {}", item.reason)
+                                tf!("rot: {}", "red: {}", reason)
                             } else {
-                                item.reason.clone()
+                                reason
                             })
                             .small(),
                         );
@@ -996,11 +1072,11 @@ impl App {
             .show(ctx, |ui| {
                 ui.add_space(8.0);
                 let Some(image) = self.image.as_mut() else {
-                    ui.label("Bild laden, um Kandidaten zu labeln.");
+                    ui.label(crate::text::t("Bild laden, um Kandidaten zu labeln."));
                     return;
                 };
                 let Some(result) = image.result.as_ref() else {
-                    ui.label("Erst ein Bild analysieren.");
+                    ui.label(crate::text::t("Erst ein Bild analysieren."));
                     return;
                 };
                 let name = image.name.clone();
@@ -1019,26 +1095,29 @@ impl App {
             );
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Mikroskopbild hier ablegen")
+                RichText::new(crate::text::t("Mikroskopbild hier ablegen"))
                     .size(22.0)
                     .strong(),
             );
             ui.add_space(4.0);
-            ui.label(
+            ui.label(crate::text::t(
                 "Das Programm findet runde Kügelchen, misst sie und zeigt die Wolkenstruktur.",
-            );
+            ));
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.button("Bild wählen").clicked() {
+                if ui.button(crate::text::t("Bild wählen")).clicked() {
                     self.pick_image(ctx);
                 }
-                if ui.button("Beispiel ansehen").clicked() {
+                if ui.button(crate::text::t("Beispiel ansehen")).clicked() {
                     self.load_demo(ctx);
+                }
+                if ui.button(crate::text::t("Beispiel laden")).clicked() {
+                    self.load_example(ctx, 0);
                 }
             });
             ui.add_space(6.0);
             ui.label(
-                RichText::new("JPEG, PNG oder WebP · bleibt lokal im Programm")
+                RichText::new(crate::text::t("JPEG, PNG oder WebP · bleibt lokal im Programm"))
                     .small()
                     .weak(),
             );
@@ -1073,38 +1152,51 @@ impl App {
         }
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("ROI-Werkzeug").small().strong());
+            ui.label(RichText::new(crate::text::t("ROI-Werkzeug")).small().strong());
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Rect), "Rechteck")
+                .selectable_label(image.roi_tool == Some(RoiTool::Rect), crate::text::t("Rechteck"))
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Rect);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), "Ellipse")
+                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), crate::text::t("Ellipse"))
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Ellipse);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), "Freihand")
+                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), crate::text::t("Freihand"))
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Freehand);
                 image.roi_freehand_clear();
             }
             if image.roi_tool.is_some() {
-                ui.checkbox(&mut image.roi_exclude, "Ausschluss");
-                if ui.button("Fertig").clicked() {
+                ui.checkbox(&mut image.roi_exclude, crate::text::t("Ausschluss"));
+                if ui.button(crate::text::t("Fertig")).clicked() {
                     image.roi_tool = None;
                     image.roi_freehand_clear();
                 }
             }
             ui.label(
-                RichText::new(format!("{} Region(en)", image.rois.len()))
-                    .small()
-                    .weak(),
+                RichText::new(tf!(
+                    "{} Region(en)",
+                    "{} region(s)",
+                    image.rois.len()
+                ))
+                .small()
+                .weak(),
             );
+            if ui
+                .add_enabled(
+                    image.roi_history.can_undo(),
+                    egui::Button::new(crate::text::t("Rückgängig")),
+                )
+                .clicked()
+            {
+                image.undo_roi();
+            }
         });
         image.stage(
             ui,
@@ -1116,6 +1208,9 @@ impl App {
             &self.status,
             self.blind,
         );
+        if let Some(run) = &self.example {
+            example_panel(ui, run);
+        }
         if let Some(scores) = &scores {
             let accepted = image.ai_flags.iter().filter(|value| **value).count();
             ui.label(
@@ -1198,37 +1293,45 @@ impl App {
             if ui
                 .add_enabled(
                     !result.blobs.is_empty(),
-                    egui::Button::new("Messwerte als CSV"),
+                    egui::Button::new(crate::text::t("Messwerte als CSV")),
                 )
                 .clicked()
             {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name(format!("{base}_messwerte.csv"))
-                    .add_filter("CSV-Tabelle", &["csv"])
+                    .add_filter(crate::text::t("CSV-Tabelle"), &["csv"])
                     .save_file()
                 {
                     match export::csv(&path, &result.blobs, factor, unit) {
-                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
-                        Err(error) => self.status = error,
+                        Ok(()) => self.status = tf!(
+                            "Gespeichert: {}",
+                            "Saved: {}",
+                            path.display()
+                        ),
+                        Err(error) => self.status = crate::text::error(&error),
                     }
                 }
             }
-            if ui.button("Kennzahlen als CSV").clicked() {
+            if ui.button(crate::text::t("Kennzahlen als CSV")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name(format!("{base}_kennzahlen.csv"))
-                    .add_filter("CSV-Tabelle", &["csv"])
+                    .add_filter(crate::text::t("CSV-Tabelle"), &["csv"])
                     .save_file()
                 {
                     match export::summary_csv(&path, &image.name, &summaries, factor, unit) {
-                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
-                        Err(error) => self.status = error,
+                        Ok(()) => self.status = tf!(
+                            "Gespeichert: {}",
+                            "Saved: {}",
+                            path.display()
+                        ),
+                        Err(error) => self.status = crate::text::error(&error),
                     }
                 }
             }
-            if ui.button("GraphPad/Prism CSV").clicked() {
+            if ui.button(crate::text::t("GraphPad/Prism CSV")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name(format!("{base}_prism.csv"))
-                    .add_filter("CSV-Tabelle", &["csv"])
+                    .add_filter(crate::text::t("CSV-Tabelle"), &["csv"])
                     .save_file()
                 {
                     match export::prism_csv(
@@ -1239,30 +1342,43 @@ impl App {
                         factor,
                         unit,
                     ) {
-                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
-                        Err(error) => self.status = error,
+                        Ok(()) => self.status = tf!(
+                            "Gespeichert: {}",
+                            "Saved: {}",
+                            path.display()
+                        ),
+                        Err(error) => self.status = crate::text::error(&error),
                     }
                 }
             }
-            if ui.button("Bild als PNG").clicked() {
+            if ui.button(crate::text::t("Bild als PNG")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name(format!("{base}_messung.png"))
-                    .add_filter("PNG-Bild", &["png"])
+                    .add_filter(crate::text::t("PNG-Bild"), &["png"])
                     .save_file()
                 {
                     match export::png(&path, &image.image, &result.blobs) {
-                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
-                        Err(error) => self.status = error,
+                        Ok(()) => self.status = tf!(
+                            "Gespeichert: {}",
+                            "Saved: {}",
+                            path.display()
+                        ),
+                        Err(error) => self.status = crate::text::error(&error),
                     }
                 }
             }
-            if ui.button("PDF-Bericht").clicked() {
+            if ui.button(crate::text::t("PDF-Bericht")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name(format!("{base}_bericht.pdf"))
-                    .add_filter("PDF", &["pdf"])
+                    .add_filter(crate::text::t("PDF"), &["pdf"])
                     .save_file()
                 {
-                    let methods = analizez_core::methods_text(&params, image.scale_file, result.blobs.len());
+                    let methods = analizez_core::methods_text_lang(
+                        &params,
+                        image.scale_file,
+                        result.blobs.len(),
+                        self.lang,
+                    );
                     let a_values = parse_values(&self.group_a_text);
                     let b_values = parse_values(&self.group_b_text);
                     let comparison = if a_values.len() >= 2 && b_values.len() >= 2 {
@@ -1315,19 +1431,29 @@ impl App {
                         factor,
                         image.qc.as_ref(),
                         &methods,
+                        self.lang,
                         &extras,
                     ) {
-                        Ok(()) => self.status = format!("Gespeichert: {}", path.display()),
-                        Err(error) => self.status = error,
+                        Ok(()) => self.status = tf!(
+                            "Gespeichert: {}",
+                            "Saved: {}",
+                            path.display()
+                        ),
+                        Err(error) => self.status = crate::text::error(&error),
                     }
                 }
             }
-            if ui.button("Methodentext kopieren").clicked() {
-                let text = analizez_core::methods_text(&params, image.scale_file, result.blobs.len());
+            if ui.button(crate::text::t("Methodentext kopieren")).clicked() {
+                let text = analizez_core::methods_text_lang(
+                    &params,
+                    image.scale_file,
+                    result.blobs.len(),
+                    self.lang,
+                );
                 ui.output_mut(|output| output.copied_text = text);
-                self.status = "Methodentext in die Zwischenablage kopiert.".to_string();
+                self.status = crate::text::t("Methodentext in die Zwischenablage kopiert.").to_string();
             }
-            if ui.button("Zweimal prüfen").clicked() {
+            if ui.button(crate::text::t("Zweimal prüfen")).clicked() {
                 let intensity = if params.channel == Channel::Luma {
                     image.intensity.as_deref()
                 } else {
@@ -1336,21 +1462,26 @@ impl App {
                 match analizez_core::analyze_with_intensity(&image.image, intensity, &params) {
                     Ok(second) => {
                         let report = analizez_core::compare(&result, &second);
-                        self.status = format!(
+                        self.status = tf!(
                             "Wiederholung: {} / {} Objekte · max. Verschiebung {:.3} px · {} · Prüfsumme {}",
+                            "Repeat: {} / {} objects · max. shift {:.3} px · {} · checksum {}",
                             report.count_a,
                             report.count_b,
                             report.max_center_shift,
-                            if report.identical { "identisch" } else { "abweichend" },
+                            if report.identical {
+                                crate::text::t("identisch")
+                            } else {
+                                crate::text::t("abweichend")
+                            },
                             analizez_core::fingerprint(&params, image.scale_file)
                         );
                     }
-                    Err(error) => self.status = error,
+                    Err(error) => self.status = crate::text::error(&error),
                 }
             }
         });
         ui.add_space(8.0);
-        ui.label(RichText::new(NOTE).small().weak());
+        ui.label(RichText::new(crate::text::t(NOTE)).small().weak());
     }
 
     fn ki_ui(&mut self, ui: &mut Ui) {
@@ -1363,38 +1494,51 @@ impl App {
             .map(|result| result.blobs.clone())
             .unwrap_or_default();
         ui.horizontal(|ui| {
-            ui.label(RichText::new("ROI-Werkzeug").small().strong());
+            ui.label(RichText::new(crate::text::t("ROI-Werkzeug")).small().strong());
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Rect), "Rechteck")
+                .selectable_label(image.roi_tool == Some(RoiTool::Rect), crate::text::t("Rechteck"))
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Rect);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), "Ellipse")
+                .selectable_label(image.roi_tool == Some(RoiTool::Ellipse), crate::text::t("Ellipse"))
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Ellipse);
             }
             if ui
-                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), "Freihand")
+                .selectable_label(image.roi_tool == Some(RoiTool::Freehand), crate::text::t("Freihand"))
                 .clicked()
             {
                 image.roi_tool = Some(RoiTool::Freehand);
                 image.roi_freehand_clear();
             }
             if image.roi_tool.is_some() {
-                ui.checkbox(&mut image.roi_exclude, "Ausschluss");
-                if ui.button("Fertig").clicked() {
+                ui.checkbox(&mut image.roi_exclude, crate::text::t("Ausschluss"));
+                if ui.button(crate::text::t("Fertig")).clicked() {
                     image.roi_tool = None;
                     image.roi_freehand_clear();
                 }
             }
             ui.label(
-                RichText::new(format!("{} Region(en)", image.rois.len()))
-                    .small()
-                    .weak(),
+                RichText::new(tf!(
+                    "{} Region(en)",
+                    "{} region(s)",
+                    image.rois.len()
+                ))
+                .small()
+                .weak(),
             );
+            if ui
+                .add_enabled(
+                    image.roi_history.can_undo(),
+                    egui::Button::new(crate::text::t("Rückgängig")),
+                )
+                .clicked()
+            {
+                image.undo_roi();
+            }
         });
         image.stage(
             ui,
@@ -1450,7 +1594,15 @@ impl App {
                     Polarity::Auto => "automatische",
                 };
                 let split = result.split_count;
+                let tiles = result.tiles;
                 let unit = image.unit();
+                let mean_px = if result.blobs.is_empty() {
+                    0.0
+                } else {
+                    result.blobs.iter().map(|blob| blob.d_eq).sum::<f32>()
+                        / result.blobs.len() as f32
+                };
+                let mean_um = mean_px * image.factor();
                 image.result = Some(result);
                 image.cloud = Some(cloud);
                 image.qc = Some(qc);
@@ -1467,15 +1619,36 @@ impl App {
                         image.selected = None;
                     }
                 }
-                self.status = if split > 0 {
-                    format!(
-                        "{count} Kügelchen · Schwelle {threshold:.0} · {polarity} Objekte · {unit} · {split} Klumpen getrennt"
+                if let Some(run) = &mut self.example {
+                    run.measured = count;
+                    run.measured_um = mean_um;
+                    run.passed = run.measured == run.expected
+                        && (run.measured_um - run.expected_um).abs() <= 0.5;
+                }
+                let mut status = if split > 0 {
+                    tf!(
+                        "{} Kügelchen · Schwelle {:.0} · {} Objekte · {} · {} Klumpen getrennt",
+                        "{} droplets · threshold {:.0} · {} objects · {} · {} clusters separated",
+                        count,
+                        threshold,
+                        crate::text::t(polarity),
+                        unit,
+                        split
                     )
                 } else {
-                    format!(
-                        "{count} Kügelchen · Schwelle {threshold:.0} · {polarity} Objekte · {unit}"
+                    tf!(
+                        "{} Kügelchen · Schwelle {:.0} · {} Objekte · {}",
+                        "{} droplets · threshold {:.0} · {} objects · {}",
+                        count,
+                        threshold,
+                        crate::text::t(polarity),
+                        unit
                     )
                 };
+                if tiles > 1 {
+                    status.push_str(&tf!(" · {} Kacheln", " · {} tiles", tiles));
+                }
+                self.status = status;
             }
             Err(error) => {
                 image.result = None;
@@ -1483,16 +1656,16 @@ impl App {
                 image.qc = None;
                 image.mask_tex = None;
                 image.cloud_tex = None;
-                self.status = error;
+                self.status = crate::text::error(&error);
             }
         }
     }
 
     fn protein_ui(&mut self, ui: &mut Ui) {
         ui.separator();
-        section_title(ui, "PROTEIN & KOLOKALISATION");
+        section_title(ui, crate::text::t("PROTEIN & KOLOKALISATION"));
         ui.horizontal(|ui| {
-            ui.label("Protein-Kanal");
+            ui.label(crate::text::t("Protein-Kanal"));
             egui::ComboBox::from_id_salt("protein-channel")
                 .selected_text(channel_label(&self.protein_channel))
                 .show_ui(ui, |ui| {
@@ -1503,11 +1676,11 @@ impl App {
         });
         ui.add(
             egui::Slider::new(&mut self.protein_threshold, 1.0..=6.0)
-                .text("Positiv ab Verhältnis")
+                .text(crate::text::t("Positiv ab Verhältnis"))
                 .max_decimals(2),
         )
-        .on_hover_text("Tröpfchen ist positiv, wenn seine mittlere Intensität mindestens so viel Mal über dem Ring um das Tröpfchen liegt");
-        if ui.button("Protein im Tröpfchen messen").clicked() {
+        .on_hover_text(crate::text::t("Tröpfchen ist positiv, wenn seine mittlere Intensität mindestens so viel Mal über dem Ring um das Tröpfchen liegt"));
+        if ui.button(crate::text::t("Protein im Tröpfchen messen")).clicked() {
             self.measure_protein();
         }
         if let Some(stats) = self.protein.clone() {
@@ -1546,20 +1719,20 @@ impl App {
         });
         ui.add(
             egui::Slider::new(&mut self.coloc_threshold_a, 0.0..=100.0)
-                .text("Schwelle A")
+                .text(crate::text::t("Schwelle A"))
                 .max_decimals(0),
         );
         ui.add(
             egui::Slider::new(&mut self.coloc_threshold_b, 0.0..=100.0)
-                .text("Schwelle B")
+                .text(crate::text::t("Schwelle B"))
                 .max_decimals(0),
         );
-        if ui.button("Kolokalisation berechnen").clicked() {
+        if ui.button(crate::text::t("Kolokalisation berechnen")).clicked() {
             self.measure_coloc();
         }
         if ui
-            .button("Kanäle ausrichten")
-            .on_hover_text("Verschiebt Grün per Kreuzkorrelation auf Rot")
+            .button(crate::text::t("Kanäle ausrichten"))
+            .on_hover_text(crate::text::t("Verschiebt Grün per Kreuzkorrelation auf Rot"))
             .clicked()
         {
             self.align_channels(ui.ctx());
@@ -1580,7 +1753,7 @@ impl App {
             return;
         };
         let Some(result) = &image.result else {
-            self.status = "Erst analysieren, dann Protein messen.".to_string();
+            self.status = crate::text::t("Erst analysieren, dann Protein messen.").to_string();
             return;
         };
         let values = channel_values(&image.image, self.protein_channel, image.intensity.as_deref());
@@ -1598,7 +1771,7 @@ impl App {
             return;
         };
         if self.coloc_a == self.coloc_b {
-            self.status = "Bitte zwei verschiedene Kanäle wählen.".to_string();
+            self.status = crate::text::t("Bitte zwei verschiedene Kanäle wählen.").to_string();
             return;
         }
         let a = channel_values(&image.image, self.coloc_a, image.intensity.as_deref());
@@ -1613,7 +1786,7 @@ impl App {
 
     fn batch_ui(&mut self, ui: &mut Ui) {
         ui.separator();
-        section_title(ui, "STAPELVERARBEITUNG");
+        section_title(ui, crate::text::t("STAPELVERARBEITUNG"));
         let running = self.batch.as_ref().is_some_and(|handle| !handle.finished);
         if running {
             let (done, total, current) = self
@@ -1630,15 +1803,15 @@ impl App {
                 .show_percentage()
                 .text(format!("{done}/{total} · {current}")),
             );
-            if ui.button("Abbrechen").clicked() {
+            if ui.button(crate::text::t("Abbrechen")).clicked() {
                 if let Some(handle) = &self.batch {
                     handle.cancel();
                 }
             }
         } else {
             if ui
-                .button("Ganzen Ordner auswerten …")
-                .on_hover_text("Alle Bilder im Ordner mit den aktuellen Einstellungen messen")
+                .button(crate::text::t("Ganzen Ordner auswerten …"))
+                .on_hover_text(crate::text::t("Alle Bilder im Ordner mit den aktuellen Einstellungen messen"))
                 .clicked()
             {
                 self.start_batch();
@@ -1647,9 +1820,9 @@ impl App {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.batch_folder)
                         .desired_width(180.0)
-                        .hint_text("oder Ordnerpfad"),
+                        .hint_text(crate::text::t("oder Ordnerpfad")),
                 );
-                if ui.button("Start").clicked() && !self.batch_folder.trim().is_empty() {
+                if ui.button(crate::text::t("Start")).clicked() && !self.batch_folder.trim().is_empty() {
                     self.start_batch_path(PathBuf::from(self.batch_folder.trim()));
                 }
             });
@@ -1668,12 +1841,16 @@ impl App {
 
     fn start_batch_path(&mut self, folder: PathBuf) {
         let protocol = self.current_protocol();
-        match batch::start(&folder, protocol) {
+        match batch::start(&folder, protocol, self.lang) {
             Ok(handle) => {
                 self.batch = Some(handle);
-                self.batch_message = format!("Starte Ordner: {}", folder.display());
+                self.batch_message = tf!(
+                    "Starte Ordner: {}",
+                    "Starting folder: {}",
+                    folder.display()
+                );
             }
-            Err(error) => self.batch_message = error,
+            Err(error) => self.batch_message = crate::text::error(&error),
         }
     }
 
@@ -1696,43 +1873,49 @@ impl App {
 
     fn protocol_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.separator();
-        section_title(ui, "PROTOKOLL");
+        section_title(ui, crate::text::t("PROTOKOLL"));
         ui.label(
-            RichText::new("Einstellungen als JSON sichern, damit eine Auswertung reproduzierbar bleibt.")
+            RichText::new(crate::text::t("Einstellungen als JSON sichern, damit eine Auswertung reproduzierbar bleibt."))
                 .small()
                 .weak(),
         );
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.blind, "Blindmodus (Name verbergen)");
-            ui.label("Gruppe");
+            ui.checkbox(&mut self.blind, crate::text::t("Blindmodus (Name verbergen)"));
+            ui.label(crate::text::t("Gruppe"));
             ui.add(egui::TextEdit::singleline(&mut self.group).desired_width(40.0));
         });
         ui.horizontal(|ui| {
-            if ui.button("Protokoll speichern …").clicked() {
+            if ui.button(crate::text::t("Protokoll speichern …")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_file_name("analizez_protokoll.json")
-                    .add_filter("Protokoll", &["json"])
+                    .add_filter(crate::text::t("Protokoll"), &["json"])
                     .save_file()
                 {
                     match self.current_protocol().save(&path) {
-                        Ok(()) => self.status = format!("Protokoll gespeichert: {}", path.display()),
-                        Err(error) => self.status = error,
+                        Ok(()) => {
+                            self.status = tf!(
+                                "Protokoll gespeichert: {}",
+                                "Protocol saved: {}",
+                                path.display()
+                            )
+                        }
+                        Err(error) => self.status = crate::text::error(&error),
                     }
                 }
             }
-            if ui.button("Protokoll laden …").clicked() {
+            if ui.button(crate::text::t("Protokoll laden …")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Protokoll", &["json"])
+                    .add_filter(crate::text::t("Protokoll"), &["json"])
                     .pick_file()
                 {
                     match Protocol::load(&path) {
                         Ok(protocol) => self.apply_protocol(protocol, ctx),
-                        Err(error) => self.status = error,
+                        Err(error) => self.status = crate::text::error(&error),
                     }
                 }
             }
         });
-        if ui.button("Fiji-CSV laden …").clicked() {
+        if ui.button(crate::text::t("Fiji-CSV laden …")).clicked() {
             if let Some(path) = rfd::FileDialog::new()
                 .add_filter("CSV", &["csv", "txt"])
                 .pick_file()
@@ -1754,19 +1937,20 @@ impl App {
                             .and_then(|name| name.to_str())
                             .unwrap_or("Fiji-CSV")
                             .to_string();
-                        self.status = format!(
+                        self.status = tf!(
                             "Fiji-CSV: {} Zeilen, {} Spalten. Spalten unten zuordnen.",
+                            "Fiji CSV: {} rows, {} columns. Assign columns below.",
                             table.rows.len(),
                             table.header.len()
                         );
                         self.fiji_table = Some(table);
                     }
-                    Err(error) => self.status = error,
+                    Err(error) => self.status = crate::text::error(&error),
                 }
             }
         }
         if let Some(table) = self.fiji_table.clone() {
-            ui.collapsing(format!("Fiji-Tabelle: {}", self.fiji_name), |ui| {
+            ui.collapsing(tf!("Fiji-Tabelle: {}", "Fiji table: {}", self.fiji_name), |ui| {
                 let width = table.header.len().max(1);
                 ScrollArea::both().max_height(190.0).show(ui, |ui| {
                     egui::Grid::new("fiji-table-grid")
@@ -1789,7 +1973,7 @@ impl App {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Fläche");
+                    ui.label(crate::text::t("Fläche"));
                     egui::ComboBox::from_id_salt("fiji-area-column")
                         .selected_text(
                             table
@@ -1803,7 +1987,7 @@ impl App {
                                 ui.selectable_value(&mut self.fiji_area_col, index, header);
                             }
                         });
-                    ui.label("D_eq");
+                    ui.label(crate::text::t("D_eq"));
                     egui::ComboBox::from_id_salt("fiji-diam-column")
                         .selected_text(
                             table
@@ -1819,7 +2003,7 @@ impl App {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Gruppe");
+                    ui.label(crate::text::t("Gruppe"));
                     egui::ComboBox::from_id_salt("fiji-group-column")
                         .selected_text(
                             self.fiji_group_col
@@ -1828,7 +2012,7 @@ impl App {
                                 .unwrap_or("keine"),
                         )
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.fiji_group_col, None, "keine");
+                            ui.selectable_value(&mut self.fiji_group_col, None, crate::text::t("keine"));
                             for (index, header) in table.header.iter().enumerate() {
                                 ui.selectable_value(&mut self.fiji_group_col, Some(index), header);
                             }
@@ -1850,12 +2034,12 @@ impl App {
                 egui::Grid::new("fiji-diff-grid")
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.label("Kennzahl");
-                        ui.label("analizez Median");
-                        ui.label("Fiji Median");
-                        ui.label("Abweichung");
+                        ui.label(crate::text::t("Kennzahl"));
+                        ui.label(crate::text::t("analizez Median"));
+                        ui.label(crate::text::t("Fiji Median"));
+                        ui.label(crate::text::t("Abweichung"));
                         ui.end_row();
-                        ui.label("D_eq");
+                        ui.label(crate::text::t("D_eq"));
                         if let Some((d, _)) = &own {
                             let fiji = median(&fiji_diam);
                             ui.label(fmt_de(d.median, 3));
@@ -1864,10 +2048,10 @@ impl App {
                         } else {
                             ui.label("—");
                             ui.label(fmt_de(median(&fiji_diam), 3));
-                            ui.label("kein eigenes Ergebnis");
+                            ui.label(crate::text::t("kein eigenes Ergebnis"));
                         }
                         ui.end_row();
-                        ui.label("Fläche");
+                        ui.label(crate::text::t("Fläche"));
                         if let Some((_, area)) = &own {
                             let fiji = median(&fiji_area);
                             ui.label(fmt_de(area.median, 1));
@@ -1876,26 +2060,34 @@ impl App {
                         } else {
                             ui.label("—");
                             ui.label(fmt_de(median(&fiji_area), 1));
-                            ui.label("kein eigenes Ergebnis");
+                            ui.label(crate::text::t("kein eigenes Ergebnis"));
                         }
                         ui.end_row();
                     });
                 ui.label(
-                    RichText::new("Fiji-Mittelwerte werden nicht automatisch umgerechnet. Maßstab und Einheit prüfen.")
+                    RichText::new(crate::text::t("Fiji-Mittelwerte werden nicht automatisch umgerechnet. Maßstab und Einheit prüfen."))
                         .small()
                         .weak(),
                 );
             });
         }
-        ui.collapsing("Gruppenvergleich", |ui| {
-            ui.label(RichText::new("Werte je Gruppe, getrennt durch Komma oder Leerzeichen.").small().weak());
-            ui.add(egui::TextEdit::multiline(&mut self.group_a_text).desired_rows(2).hint_text("Gruppe A"));
-            ui.add(egui::TextEdit::multiline(&mut self.group_b_text).desired_rows(2).hint_text("Gruppe B"));
-            if ui.button("Vergleichen").clicked() {
+        ui.collapsing(crate::text::t("Gruppenvergleich"), |ui| {
+            ui.label(RichText::new(crate::text::t("Werte je Gruppe, getrennt durch Komma oder Leerzeichen.")).small().weak());
+            ui.add(
+                egui::TextEdit::multiline(&mut self.group_a_text)
+                    .desired_rows(2)
+                    .hint_text(crate::text::t("Gruppe A")),
+            );
+            ui.add(
+                egui::TextEdit::multiline(&mut self.group_b_text)
+                    .desired_rows(2)
+                    .hint_text(crate::text::t("Gruppe B")),
+            );
+            if ui.button(crate::text::t("Vergleichen")).clicked() {
                 let a = parse_values(&self.group_a_text);
                 let b = parse_values(&self.group_b_text);
                 if a.len() < 2 || b.len() < 2 {
-                    self.status = "Bitte mindestens zwei Werte je Gruppe eingeben.".to_string();
+                    self.status = crate::text::t("Bitte mindestens zwei Werte je Gruppe eingeben.").to_string();
                 } else {
                     self.comparison = Some(analizez_core::compare_groups(&a, &b));
                 }
@@ -1922,7 +2114,7 @@ impl App {
                     ))
                     .small(),
                 );
-                if ui.button("Boxplot als PNG").clicked() {
+                if ui.button(crate::text::t("Boxplot als PNG")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .set_file_name("analizez_boxplot.png")
                         .add_filter("PNG", &["png"])
@@ -1931,8 +2123,12 @@ impl App {
                         let a = parse_values(&self.group_a_text);
                         let b = parse_values(&self.group_b_text);
                         match analizez_core::boxplot_png(&path, &a, &b, "A", "B") {
-                            Ok(()) => self.status = format!("Boxplot: {}", path.display()),
-                            Err(error) => self.status = error,
+                            Ok(()) => self.status = tf!(
+                            "Boxplot: {}",
+                            "Box plot: {}",
+                            path.display()
+                        ),
+                            Err(error) => self.status = crate::text::error(&error),
                         }
                     }
                 }
@@ -1962,12 +2158,12 @@ impl App {
         );
         self.set_size_fields();
         self.run_analysis(ctx);
-        self.status = "Protokoll geladen.".to_string();
+        self.status = crate::text::t("Protokoll geladen.").to_string();
     }
 
     fn pick_image(&mut self, ctx: &egui::Context) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Bilder", &["png", "jpg", "jpeg", "webp", "tif", "tiff"])
+            .add_filter(crate::text::t("Bilder"), &["png", "jpg", "jpeg", "webp", "tif", "tiff"])
             .pick_file()
         {
             self.load_path(ctx, &path);
@@ -1978,7 +2174,9 @@ impl App {
         let loaded = match import::load(path, 0) {
             Ok(loaded) => loaded,
             Err(error) => {
-                self.status = format!("Bild konnte nicht gelesen werden: {error}");
+                self.status = crate::text::error(&format!(
+                    "Bild konnte nicht gelesen werden: {error}"
+                ));
                 return;
             }
         };
@@ -1997,6 +2195,7 @@ impl App {
         params.min_d = (original_w as f32 * 0.005).clamp(3.0, 12.0);
 
         self.source_path = Some(path.to_path_buf());
+        self.example = None;
         self.page = 0;
         self.pages = loaded.pages.max(1);
         self.image = Some(ImageState {
@@ -2029,6 +2228,8 @@ impl App {
             ai_flags: Vec::new(),
             calibrating: false,
             calib_points: Vec::new(),
+            roi_drag: None,
+            roi_history: Default::default(),
         });
         self.params = params;
         self.scale_input.clear();
@@ -2038,7 +2239,7 @@ impl App {
         self.protein = None;
         self.coloc = None;
         self.set_size_fields();
-        self.status = "Bild geladen. Suche Kügelchen …".to_string();
+        self.status = crate::text::t("Bild geladen. Suche Kügelchen …").to_string();
 
         if let Some((scale, source)) = self.image.as_ref().and_then(|image| {
             image.meta.as_ref().and_then(|meta| {
@@ -2067,7 +2268,9 @@ impl App {
         let loaded = match import::load(&path, self.page) {
             Ok(loaded) => loaded,
             Err(error) => {
-                self.status = format!("Ebene konnte nicht gelesen werden: {error}");
+                self.status = crate::text::error(&format!(
+                    "Ebene konnte nicht gelesen werden: {error}"
+                ));
                 return;
             }
         };
@@ -2090,6 +2293,98 @@ impl App {
         }
         self.protein = None;
         self.coloc = None;
+        self.run_analysis(ctx);
+    }
+
+    fn set_language(&mut self, lang: analizez_core::Lang) {
+        self.lang = lang;
+        crate::text::set_lang(lang);
+        self.status = if self.image.is_some() {
+            crate::text::t("Sprache geändert.").to_string()
+        } else {
+            crate::text::t("Bild laden, um zu starten.").to_string()
+        };
+    }
+
+    fn load_example(&mut self, ctx: &egui::Context, index: usize) {
+        let examples = analizez_core::example::examples();
+        if examples.is_empty() {
+            self.status = crate::text::t("Der Beispielsatz fehlt.").to_string();
+            return;
+        }
+        let index = index % examples.len();
+        let example = &examples[index];
+        let rgba = example.image.clone();
+        let (width, height) = rgba.dimensions();
+        let texture = ctx.load_texture(
+            "image",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                rgba.as_raw(),
+            ),
+            egui::TextureOptions::LINEAR,
+        );
+        let scale = example.scale_um_per_px;
+        self.image = Some(ImageState {
+            image: rgba,
+            pre_flat: None,
+            intensity: None,
+            texture,
+            name: example.name.to_string(),
+            original: (width, height),
+            preview_scale: 1.0,
+            file_per_analysis: 1.0,
+            meta: None,
+            scale_file: Some(scale),
+            scale_source: "Beispiel-Maßstab".to_string(),
+            result: None,
+            cloud: None,
+            qc: None,
+            rois: Vec::new(),
+            roi_areas: Vec::new(),
+            deleted_rois: Vec::new(),
+            roi_tool: None,
+            roi_exclude: self.roi_exclude,
+            selected_roi: None,
+            roi_dirty: false,
+            roi_draft: None,
+            roi_freehand: Vec::new(),
+            mask_tex: None,
+            cloud_tex: None,
+            selected: None,
+            ai_flags: Vec::new(),
+            calibrating: false,
+            calib_points: Vec::new(),
+            roi_drag: None,
+            roi_history: Default::default(),
+        });
+        self.example_index = index;
+        self.example = Some(ExampleRun {
+            name: example.name.to_string(),
+            index,
+            expected: example.truth.count,
+            measured: 0,
+            expected_um: example.truth.mean_diameter_um,
+            measured_um: 0.0,
+            passed: false,
+        });
+        self.source_path = None;
+        self.page = 0;
+        self.pages = 1;
+        self.protein = None;
+        self.coloc = None;
+        self.params = Params::default();
+        self.params.min_d = 4.0;
+        self.scale_input = fmt_input(scale);
+        self.calib_length.clear();
+        self.set_size_fields();
+        self.status = tf!(
+            "Beispiel {} von {}: {} Tröpfchen erwartet.",
+            "Example {} of {}: {} droplets expected.",
+            index + 1,
+            examples.len(),
+            example.truth.count
+        );
         self.run_analysis(ctx);
     }
 
@@ -2134,30 +2429,34 @@ impl App {
             ai_flags: Vec::new(),
             calibrating: false,
             calib_points: Vec::new(),
+            roi_drag: None,
+            roi_history: Default::default(),
         });
         self.source_path = None;
         self.page = 0;
         self.pages = 1;
         self.protein = None;
         self.coloc = None;
+        self.example = None;
         self.params = Params::default();
         self.params.min_d = 5.0;
         self.scale_input = fmt_input(0.45);
         self.calib_length.clear();
         self.set_size_fields();
-        self.status = "Beispielbild mit Wolken. Analyse läuft …".to_string();
+        self.status = crate::text::t("Beispielbild mit Wolken. Analyse läuft …").to_string();
         self.run_analysis(ctx);
     }
 
     fn clear(&mut self) {
         self.image = None;
         self.source_path = None;
+        self.example = None;
         self.pages = 1;
         self.page = 0;
         self.protein = None;
         self.coloc = None;
         self.params = Params::default();
-        self.status = "Bild laden, um zu starten.".to_string();
+        self.status = crate::text::t("Bild laden, um zu starten.").to_string();
         self.scale_input.clear();
         self.calib_length.clear();
         self.min_size_text.clear();
@@ -2225,7 +2524,7 @@ impl App {
             image.calibrating = true;
             image.calib_points.clear();
             self.calib_length.clear();
-            self.status = "Maßstab: zwei Punkte auf einer bekannten Strecke anklicken.".to_string();
+            self.status = crate::text::t("Maßstab: zwei Punkte auf einer bekannten Strecke anklicken.").to_string();
         }
     }
 
@@ -2234,7 +2533,7 @@ impl App {
             image.calibrating = false;
             image.calib_points.clear();
         }
-        self.status = "Maßstab abgebrochen.".to_string();
+        self.status = crate::text::t("Maßstab abgebrochen.").to_string();
     }
 
     fn apply_calibration(&mut self, ctx: &egui::Context) {
@@ -2249,18 +2548,21 @@ impl App {
                 None
             }
         }) else {
-            self.status = "Bitte zuerst zwei Punkte setzen.".to_string();
+            self.status = crate::text::t("Bitte zuerst zwei Punkte setzen.").to_string();
             return;
         };
         let um = parse_number(&self.calib_length);
         if !(um > 0.0) {
-            self.status = "Bitte eine Länge in µm eintragen.".to_string();
+            self.status = crate::text::t("Bitte eine Länge in µm eintragen.").to_string();
             return;
         }
         let analysis_distance = (b - a).length();
         let file_distance = analysis_distance * file_per_analysis;
         if file_distance < 1.0 {
-            self.status = "Die Strecke ist zu kurz. Bitte weiter auseinander klicken.".to_string();
+            self.status = crate::text::t(
+                "Die Strecke ist zu kurz. Bitte weiter auseinander klicken.",
+            )
+            .to_string();
             return;
         }
         let scale = um / file_distance;
@@ -2273,11 +2575,11 @@ impl App {
 
     fn export_roi_mask(&mut self, tiff: bool) {
         let Some(image) = &self.image else {
-            self.status = "Bitte zuerst ein Bild laden.".to_string();
+            self.status = crate::text::t("Bitte zuerst ein Bild laden.").to_string();
             return;
         };
         if image.rois.is_empty() {
-            self.status = "Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.".to_string();
+            self.status = crate::text::t("Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.").to_string();
             return;
         }
         let (w, h) = image.image.dimensions();
@@ -2300,18 +2602,29 @@ impl App {
             image::Luma([mask[y as usize * w as usize + x as usize] * 255])
         });
         match buffer.save(&path) {
-            Ok(()) => self.status = format!("ROI-Maske ({}): {}", if tiff { "TIFF" } else { "PNG" }, path.display()),
-            Err(error) => self.status = format!("Maske speichern fehlgeschlagen: {error}"),
+            Ok(()) => {
+                self.status = tf!(
+                    "ROI-Maske ({}): {}",
+                    "ROI mask ({}): {}",
+                    if tiff { "TIFF" } else { "PNG" },
+                    path.display()
+                )
+            }
+            Err(error) => {
+                self.status = crate::text::error(&format!(
+                    "Maske speichern fehlgeschlagen: {error}"
+                ))
+            }
         }
     }
 
     fn export_roi_zip(&mut self) {
         let Some(image) = &self.image else {
-            self.status = "Bitte zuerst ein Bild laden.".to_string();
+            self.status = crate::text::t("Bitte zuerst ein Bild laden.").to_string();
             return;
         };
         if image.rois.is_empty() {
-            self.status = "Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.".to_string();
+            self.status = crate::text::t("Keine ROI gesetzt. Bitte zuerst eine Region zeichnen.").to_string();
             return;
         }
         let Some(path) = rfd::FileDialog::new()
@@ -2324,21 +2637,32 @@ impl App {
         let (w, h) = image.image.dimensions();
         let zip = analizez_core::imagej_roi_zip(w, h, &image.rois, &image.name);
         match std::fs::write(&path, zip) {
-            Ok(()) => self.status = format!("{} ROIs als ImageJ-ZIP: {}", image.rois.len(), path.display()),
-            Err(error) => self.status = format!("ROI-ZIP speichern fehlgeschlagen: {error}"),
+            Ok(()) => {
+                self.status = tf!(
+                    "{} ROIs als ImageJ-ZIP: {}",
+                    "{} ROIs as ImageJ ZIP: {}",
+                    image.rois.len(),
+                    path.display()
+                )
+            }
+            Err(error) => {
+                self.status = crate::text::error(&format!(
+                    "ROI-ZIP speichern fehlgeschlagen: {error}"
+                ))
+            }
         }
     }
 
     fn open_flat_preview(&mut self, ctx: &egui::Context) {
         let Some(image) = &self.image else {
-            self.status = "Bitte zuerst ein Bild laden.".to_string();
+            self.status = crate::text::t("Bitte zuerst ein Bild laden.").to_string();
             return;
         };
         let source = image.pre_flat.clone().unwrap_or_else(|| image.image.clone());
         let corrected = match analizez_core::flat_field(&source, self.flat_radius.max(1)) {
             Ok(corrected) => corrected,
             Err(error) => {
-                self.status = error;
+                self.status = crate::text::error(&error);
                 return;
             }
         };
@@ -2371,7 +2695,11 @@ impl App {
         image.result = None;
         self.flat_field = true;
         self.run_analysis(ctx);
-        self.status = format!("Flat-Field angewendet (Radius {} px).", self.flat_radius);
+        self.status = tf!(
+            "Flat-Field angewendet (Radius {} px).",
+            "Flat-field applied (radius {} px).",
+            self.flat_radius
+        );
     }
 
     fn restore_flat(&mut self, ctx: &egui::Context) {
@@ -2387,7 +2715,8 @@ impl App {
         image.result = None;
         self.flat_field = false;
         self.run_analysis(ctx);
-        self.status = "Flat-Field aus: Originalbild wiederhergestellt.".to_string();
+        self.status = crate::text::t("Flat-Field aus: Originalbild wiederhergestellt.")
+            .to_string();
     }
 
     fn flat_preview_window(&mut self, ctx: &egui::Context) {
@@ -2396,32 +2725,32 @@ impl App {
         };
         let mut apply = false;
         let mut close = false;
-        egui::Window::new("Flat-Field: vorher / nachher")
+        egui::Window::new(crate::text::t("Flat-Field: vorher / nachher"))
             .collapsible(false)
             .resizable(true)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Links Original, rechts mit Hintergrundausgleich.")
+                    RichText::new(crate::text::t("Links Original, rechts mit Hintergrundausgleich."))
                         .small()
                         .weak(),
                 );
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label("Vorher");
+                        ui.label(crate::text::t("Vorher"));
                         let size = egui::vec2(320.0, 220.0);
                         ui.add(egui::Image::new(before).fit_to_exact_size(size));
                     });
                     ui.vertical(|ui| {
-                        ui.label("Nachher");
+                        ui.label(crate::text::t("Nachher"));
                         let size = egui::vec2(320.0, 220.0);
                         ui.add(egui::Image::new(after).fit_to_exact_size(size));
                     });
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("Übernehmen").clicked() {
+                    if ui.button(crate::text::t("Übernehmen")).clicked() {
                         apply = true;
                     }
-                    if ui.button("Abbrechen").clicked() {
+                    if ui.button(crate::text::t("Abbrechen")).clicked() {
                         close = true;
                     }
                 });
@@ -2440,7 +2769,7 @@ impl App {
 
     fn project_stack(&mut self, ctx: &egui::Context, mode: analizez_core::Projection) {
         let Some(path) = self.source_path.clone() else {
-            self.status = "Für die Projektion wird eine Bilddatei gebraucht.".to_string();
+            self.status = crate::text::t("Für die Projektion wird eine Bilddatei gebraucht.").to_string();
             return;
         };
         let mut images = Vec::new();
@@ -2448,7 +2777,10 @@ impl App {
             match import::load(&path, page) {
                 Ok(loaded) => images.push(loaded.image),
                 Err(error) => {
-                    self.status = format!("Ebene {} nicht lesbar: {error}", page + 1);
+                    self.status = crate::text::error(&format!(
+                        "Ebene {} nicht lesbar: {error}",
+                        page + 1
+                    ));
                     return;
                 }
             }
@@ -2456,7 +2788,7 @@ impl App {
         let projected = match analizez_core::project(&images, mode) {
             Ok(image) => image,
             Err(error) => {
-                self.status = error;
+                self.status = crate::text::error(&error);
                 return;
             }
         };
@@ -2472,7 +2804,11 @@ impl App {
             state.cloud = None;
             state.qc = None;
         }
-        self.status = format!("Projektion aus {} Ebenen.", images.len());
+        self.status = tf!(
+            "Projektion aus {} Ebenen.",
+            "Projection from {} planes.",
+            images.len()
+        );
         self.run_analysis(ctx);
     }
 
@@ -2485,7 +2821,11 @@ impl App {
         let green = channel_values(&image.image, Channel::Green, None);
         let (dx, dy, score) = analizez_core::best_shift(&red, &green, w, h, 8);
         if dx == 0 && dy == 0 {
-            self.status = format!("Kanäle stehen schon übereinander (Score {score:.3}).");
+            self.status = tf!(
+                "Kanäle stehen schon übereinander (Score {:.3}).",
+                "Channels are already aligned (score {:.3}).",
+                score
+            );
             return;
         }
         let source = image.image.clone();
@@ -2504,7 +2844,13 @@ impl App {
         let (texture, preview_scale) = preview_texture(ctx, &image.image);
         image.texture = texture;
         image.preview_scale = preview_scale;
-        self.status = format!("Grün um ({dx}, {dy}) px verschoben · Score {score:.3}");
+        self.status = tf!(
+            "Grün um ({}, {}) px verschoben · Score {:.3}",
+            "Green shifted by ({}, {}) px · score {:.3}",
+            dx,
+            dy,
+            score
+        );
         self.run_analysis(ctx);
     }
 
@@ -2545,18 +2891,23 @@ impl eframe::App for App {
             self.batch_message = match result {
                 Ok(summary) => {
                     self.batch_items = summary.items.clone();
-                    format!(
+                    let errors = if summary.failed.is_empty() {
+                        String::new()
+                    } else {
+                        tf!(", {} Fehler", ", {} errors", summary.failed.len())
+                    };
+                    tf!(
                         "Fertig: {} Bilder, {} Objekte{} · CSVs im Ordner",
+                        "Done: {} images, {} objects{} · CSVs in the folder",
                         summary.images,
                         summary.objects,
-                        if summary.failed.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", {} Fehler", summary.failed.len())
-                        }
+                        errors
                     )
                 }
-                Err(error) => format!("Stapel abgebrochen: {error}"),
+                Err(error) => tf!(
+                    "Stapel abgebrochen: {error}",
+                    "Batch cancelled: {error}"
+                ),
             };
         }
 
@@ -2583,11 +2934,17 @@ impl eframe::App for App {
             self.undo_params = Some(before_params);
         }
         if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Z)) {
-            if let Some(params) = self.undo_params.take() {
+            let roi_undone = self
+                .image
+                .as_mut()
+                .is_some_and(|image| image.roi_history.can_undo() && image.undo_roi());
+            if roi_undone {
+                self.status = crate::text::t("ROI zurückgenommen.").to_string();
+            } else if let Some(params) = self.undo_params.take() {
                 self.params = params;
                 self.set_size_fields();
                 self.run_analysis(ctx);
-                self.status = "Einstellungen zurückgenommen.".to_string();
+                self.status = crate::text::t("Einstellungen zurückgenommen.").to_string();
             }
         }
     }
@@ -2601,6 +2958,7 @@ impl eframe::App for App {
                 "light".to_string()
             },
         );
+        storage.set_string(LANGUAGE_KEY, self.lang.code().to_string());
         let session = Session {
             params: Some(self.params.clone()),
             blind: self.blind,
@@ -2625,11 +2983,22 @@ impl eframe::App for App {
     }
 }
 
+fn scale_source_label(source: &str) -> String {
+    match source {
+        "kein Maßstab" => crate::text::t("kein Maßstab").to_string(),
+        "manuell" => crate::text::t("manuell").to_string(),
+        "aus Protokoll" => crate::text::t("aus Protokoll").to_string(),
+        "aus gezeichneter Strecke" => crate::text::t("aus gezeichneter Strecke").to_string(),
+        "Beispiel-Maßstab" => crate::text::t("Beispiel-Maßstab").to_string(),
+        other => other.to_string(),
+    }
+}
+
 fn roi_kind(shape: &analizez_core::Shape) -> &'static str {
     match shape {
-        analizez_core::Shape::Rect { .. } => "Rechteck",
-        analizez_core::Shape::Ellipse { .. } => "Ellipse",
-        analizez_core::Shape::Polygon(_) => "Polygon",
+        analizez_core::Shape::Rect { .. } => crate::text::t("Rechteck"),
+        analizez_core::Shape::Ellipse { .. } => crate::text::t("Ellipse"),
+        analizez_core::Shape::Polygon(_) => crate::text::t("Polygon"),
     }
 }
 
@@ -2672,6 +3041,67 @@ fn draw_logo(ui: &mut Ui, dark: bool) {
     );
 }
 
+fn example_panel(ui: &mut Ui, run: &ExampleRun) {
+    let color = if run.passed {
+        Color32::from_rgb(16, 150, 120)
+    } else {
+        Color32::from_rgb(200, 70, 60)
+    };
+    let title = if run.passed {
+        tf!(
+            "Beispiel {}: bestanden",
+            "Example {}: passed",
+            run.index + 1
+        )
+    } else {
+        tf!(
+            "Beispiel {}: nicht bestanden",
+            "Example {}: failed",
+            run.index + 1
+        )
+    };
+    egui::Frame::group(ui.style())
+        .fill(Color32::from_rgba_unmultiplied(16, 150, 120, 18))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).strong().color(color));
+                ui.label(
+                    RichText::new(crate::text::t(
+                        "Bekannte Wahrheit: Anzahl und Größe sind fest hinterlegt.",
+                    ))
+                    .small()
+                    .weak(),
+                );
+            });
+            ui.label(
+                RichText::new(tf!(
+                    "Erwartet: {} Tröpfchen · Ø {:.1} µm",
+                    "Expected: {} droplets · Ø {:.1} µm",
+                    run.expected,
+                    run.expected_um
+                ))
+                .monospace(),
+            );
+            ui.label(
+                RichText::new(tf!(
+                    "Gemessen: {} Tröpfchen · Ø {:.1} µm",
+                    "Measured: {} droplets · Ø {:.1} µm",
+                    run.measured,
+                    run.measured_um
+                ))
+                .monospace(),
+            );
+            ui.label(
+                RichText::new(crate::text::t(
+                    "Der Beispielsatz prüft Zählen und Größe auf diesem Rechner. Er ist kein Test Ihrer Probe.",
+                ))
+                .small()
+                .weak(),
+            );
+        });
+    ui.add_space(8.0);
+}
+
 fn render_results(
     ui: &mut Ui,
     blobs: &[Blob],
@@ -2688,10 +3118,26 @@ fn render_results(
     let count = values.len();
 
     let cards = [
-        ("Kügelchen", stats.count.to_string(), String::new()),
-        ("Ø Durchmesser", fmt_de(stats.mean_d * factor, 2), unit.to_string()),
-        ("Median", fmt_de(stats.median_d * factor, 2), unit.to_string()),
-        ("SD", fmt_de(stats.sd_d * factor, 2), unit.to_string()),
+        (
+            crate::text::t("Kügelchen"),
+            stats.count.to_string(),
+            String::new(),
+        ),
+        (
+            crate::text::t("Ø Durchmesser"),
+            fmt_de(stats.mean_d * factor, 2),
+            unit.to_string(),
+        ),
+        (
+            crate::text::t("Median"),
+            fmt_de(stats.median_d * factor, 2),
+            unit.to_string(),
+        ),
+        (
+            "SD",
+            fmt_de(stats.sd_d * factor, 2),
+            unit.to_string(),
+        ),
         ("CV", fmt_de(stats.cv_percent, 1), "%".to_string()),
         (
             "D10 / D50 / D90",
@@ -2703,8 +3149,16 @@ fn render_results(
             ),
             unit.to_string(),
         ),
-        ("Bedeckung", fmt_de(stats.coverage_percent, 1), "%".to_string()),
-        ("Dichte", fmt_de(stats.density_per_mm2, 0), "/mm²".to_string()),
+        (
+            crate::text::t("Bedeckung"),
+            fmt_de(stats.coverage_percent, 1),
+            "%".to_string(),
+        ),
+        (
+            crate::text::t("Dichte"),
+            fmt_de(stats.density_per_mm2, 0),
+            "/mm²".to_string(),
+        ),
     ];
     egui::Grid::new("stats-grid")
         .num_columns(4)
@@ -2724,19 +3178,29 @@ fn render_results(
             1 => Color32::from_rgb(196, 140, 30),
             _ => Color32::from_rgb(200, 70, 60),
         };
+        let warnings = if qc.flags.is_empty() {
+            crate::text::qc_flag("keine Warnung")
+        } else {
+            qc.flags
+                .iter()
+                .map(|flag| crate::text::qc_flag(flag))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("QC: {}", qc.grade_label())).strong().color(color));
             ui.label(
-                RichText::new(format!(
+                RichText::new(tf!("QC: {}", "QC: {}", crate::text::grade(qc.grade)))
+                    .strong()
+                    .color(color),
+            );
+            ui.label(
+                RichText::new(tf!(
                     "Fokus {:.0} · gesättigt {:.1} % · Randobjekte {} · {}",
+                    "Focus {:.0} · saturated {:.1} % · edge objects {} · {}",
                     qc.focus,
                     qc.saturated_percent,
                     qc.border_objects,
-                    if qc.flags.is_empty() {
-                        "keine Warnung".to_string()
-                    } else {
-                        qc.flags.join(", ")
-                    }
+                    warnings
                 ))
                 .small(),
             );
@@ -2773,14 +3237,14 @@ fn metric(ui: &mut Ui, label: &str, value: &str, unit: &str) {
 fn histogram(ui: &mut Ui, values: &[f32], unit: &str, count: usize) {
     ui.group(|ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Größenverteilung").strong());
+            ui.label(RichText::new(crate::text::t("Größenverteilung")).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(unit).small().weak());
             });
         });
         if values.is_empty() {
             ui.label(
-                RichText::new("Keine Werte. Schwelle oder Mindestgröße ändern.")
+                RichText::new(crate::text::t("Keine Werte. Schwelle oder Mindestgröße ändern."))
                     .small()
                     .weak(),
             );
@@ -2842,17 +3306,20 @@ fn cloud_panel(
 ) {
     ui.group(|ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Wolkenstruktur").strong());
+            ui.label(RichText::new(crate::text::t("Wolkenstruktur")).strong());
             let (label, color) = if cloud.count >= 8 {
                 if cloud.clark_evans < 0.95 {
-                    ("geklumpt", Color32::from_rgb(196, 112, 32))
+                    (crate::text::t("geklumpt"), Color32::from_rgb(196, 112, 32))
                 } else if cloud.clark_evans < 1.1 {
-                    ("zufällig", Color32::from_rgb(110, 112, 104))
+                    (crate::text::t("zufällig"), Color32::from_rgb(110, 112, 104))
                 } else {
-                    ("gleichmäßig", Color32::from_rgb(35, 95, 138))
+                    (crate::text::t("gleichmäßig"), Color32::from_rgb(35, 95, 138))
                 }
             } else {
-                ("zu wenige", Color32::from_rgb(110, 112, 104))
+                (
+                    crate::text::t("zu wenige"),
+                    Color32::from_rgb(110, 112, 104),
+                )
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(label).small().color(color));
@@ -2862,27 +3329,28 @@ fn cloud_panel(
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label("Clark-Evans (R)");
+                ui.label(crate::text::t("Clark-Evans (R)"));
                 ui.label(RichText::new(fmt_de(cloud.clark_evans, 2)).monospace());
                 ui.end_row();
-                ui.label("Gruppen");
+                ui.label(crate::text::t("Gruppen"));
                 ui.label(RichText::new(cloud.cluster_count.to_string()).monospace());
                 ui.end_row();
-                ui.label("Größte Gruppe");
+                ui.label(crate::text::t("Größte Gruppe"));
                 ui.label(
                     RichText::new(format!("{:.0} %", cloud.largest_share * 100.0))
                         .monospace(),
                 );
                 ui.end_row();
-                ui.label("Streuung 8×8");
+                ui.label(crate::text::t("Streuung 8×8"));
                 ui.label(
                     RichText::new(format!("{:.1} %", uniformity)).monospace(),
                 );
                 ui.end_row();
             });
         ui.label(
-            RichText::new(format!(
+            RichText::new(tf!(
                 "Mittlerer Abstand {} {}. R < 0,95 = Wolken, R ≈ 1 = Zufall, R > 1,1 = gleichmäßig.",
+                "Mean distance {} {}. R < 0.95 = clustered, R ≈ 1 = random, R > 1.1 = uniform.",
                 fmt_de(cloud.mean_nn * factor, 2),
                 unit
             ))
@@ -2891,11 +3359,11 @@ fn cloud_panel(
         );
         if !ripley.is_empty() {
             ui.add_space(4.0);
-            ui.label(RichText::new("Ripley's K").strong());
+            ui.label(RichText::new(crate::text::t("Ripley's K")).strong());
             ui.label(
-                RichText::new(
+                RichText::new(crate::text::t(
                     "L(r) − r über dem Abstand r: positiv = Klumpen, nahe 0 = zufällig, negativ = gleichmäßig.",
-                )
+                ))
                 .small()
                 .weak(),
             );
@@ -2925,10 +3393,10 @@ fn cloud_panel(
 fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
     ui.group(|ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Messwerte").strong());
+            ui.label(RichText::new(crate::text::t("Messwerte")).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("{} Zeilen", blobs.len()))
+                    RichText::new(tf!("{} Zeilen", "{} rows", blobs.len()))
                         .small()
                         .weak(),
                 );
@@ -2946,17 +3414,17 @@ fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
                     .spacing([12.0, 4.0])
                     .show(ui, |ui| {
                         for header in [
-                            "Nr.",
+                            crate::text::t("Nr."),
                             "Ø",
                             "Feret min–max",
-                            "Umfang",
-                            "Fläche",
-                            "Rundheit",
-                            "Solidität",
-                            "Aspekt",
-                            "Mittel",
-                            "Max",
-                            "Gruppe",
+                            crate::text::t("Umfang"),
+                            crate::text::t("Fläche"),
+                            crate::text::t("Rundheit"),
+                            crate::text::t("Solidität"),
+                            crate::text::t("Aspekt"),
+                            crate::text::t("Mittel"),
+                            crate::text::t("Max"),
+                            crate::text::t("Gruppe"),
                         ] {
                             ui.strong(header);
                         }
@@ -3009,9 +3477,9 @@ fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
                 });
             });
         ui.label(
-            RichText::new(
+            RichText::new(crate::text::t(
                 "≈ bedeutet: Das Kügelchen steckte in einem Klumpen. Der Durchmesser ist geschätzt.",
-            )
+            ))
             .small()
             .weak(),
         );
@@ -3100,27 +3568,27 @@ fn base_name(name: &str) -> String {
 
 fn polarity_label(value: &Polarity) -> &'static str {
     match value {
-        Polarity::Auto => "Automatisch",
-        Polarity::Dark => "Dunkle Kügelchen auf hell",
-        Polarity::Bright => "Helle Kügelchen auf dunkel",
+        Polarity::Auto => crate::text::t("Automatisch"),
+        Polarity::Dark => crate::text::t("Dunkle Kügelchen auf hell"),
+        Polarity::Bright => crate::text::t("Helle Kügelchen auf dunkel"),
     }
 }
 
 fn channel_label(value: &Channel) -> &'static str {
     match value {
-        Channel::Luma => "Helligkeit",
-        Channel::Red => "Rot",
-        Channel::Green => "Grün",
-        Channel::Blue => "Blau",
+        Channel::Luma => crate::text::t("Helligkeit"),
+        Channel::Red => crate::text::t("Rot"),
+        Channel::Green => crate::text::t("Grün"),
+        Channel::Blue => crate::text::t("Blau"),
     }
 }
 
 fn channel_choices() -> [(Channel, &'static str); 4] {
     [
-        (Channel::Luma, "Helligkeit"),
-        (Channel::Red, "Rot"),
-        (Channel::Green, "Grün"),
-        (Channel::Blue, "Blau"),
+        (Channel::Luma, crate::text::t("Helligkeit")),
+        (Channel::Red, crate::text::t("Rot")),
+        (Channel::Green, crate::text::t("Grün")),
+        (Channel::Blue, crate::text::t("Blau")),
     ]
 }
 
