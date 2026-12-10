@@ -30,20 +30,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL https://files.catbox.moe/8bpldz.xz -o /tmp/src.tar.xz
+          curl -fsSL https://files.catbox.moe/8bpldz.xz -o analizez-src.tar.xz
           python - <<'PY'
           import hashlib
           import io
           import pathlib
           import tarfile
 
-          payload = pathlib.Path("/tmp/src.tar.xz").read_bytes()
+          payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
           digest = hashlib.sha256(payload).hexdigest()
           expected = "99664afeaed4e04aeeef9f43e686ac67691e7d70d9cc8adbf6940459c5394a01"
           if digest != expected:
               raise SystemExit(f"Quellpaket beschädigt: {digest}")
           with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
               archive.extractall(".", filter="data")
+          pathlib.Path("analizez-src.tar.xz").unlink()
           pathlib.Path("native-update.marker").unlink(missing_ok=True)
           PY
           # Das Paket bringt seine Bauversion mit. Für die nächste Alpha zählt main.
