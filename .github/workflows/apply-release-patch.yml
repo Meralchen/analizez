@@ -24,11 +24,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          git fetch origin release-v0r
+          git checkout origin/release-v0r -- release-parts
           cat release-parts/part*.txt | base64 -d | gunzip > /tmp/release.patch
           echo "2eb6f6bf0ea17d90198471083ce5a6244b725529214030fa2c68692befd08b35  /tmp/release.patch" | sha256sum -c -
-          git fetch origin main release-v0r
-          git checkout -B main origin/main
-          git checkout origin/release-v0r -- release-parts
           git apply --check /tmp/release.patch
           git apply /tmp/release.patch
           rm -rf release-parts
