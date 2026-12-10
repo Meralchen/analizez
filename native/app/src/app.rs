@@ -1,4 +1,6 @@
+use crate::advice::{self, Problem};
 use crate::ai::AiPanel;
+use crate::assistant::Assistant;
 use crate::batch::{self, BatchEvent};
 use crate::export;
 use crate::image_view::{ImageState, RoiTool};
@@ -24,6 +26,7 @@ pub(crate) fn alpha() -> &'static str {
 const THEME_KEY: &str = "analizez-theme";
 const SESSION_KEY: &str = "analizez-session";
 const LANGUAGE_KEY: &str = "analizez-language";
+const ASSISTANT_KEY: &str = "analizez-assistant";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Session {
@@ -119,6 +122,7 @@ pub struct App {
     paired_result: Option<PairedComparison>,
     table: ObjectTableState,
     pending_protocol: Option<LoadedProtocol>,
+    assistant: Assistant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,6 +162,31 @@ struct ExampleRun {
     passed: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssistantAction {
+    Pick,
+    Demo,
+    ApplyScale,
+    DrawScale,
+    Template(Template),
+    Evaluate,
+    DemoEvaluate,
+    Skip,
+    Next,
+    Finish,
+}
+
+fn recommended_template(name: &str) -> Template {
+    let name = name.to_ascii_lowercase();
+    if name.contains("coloc") || name.contains("colok") || name.contains("colocal") {
+        Template::Colocalization
+    } else if name.contains("protein") {
+        Template::Protein
+    } else {
+        Template::Droplets
+    }
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let dark = cc
@@ -177,6 +206,10 @@ impl App {
             .and_then(|storage| storage.get_string(SESSION_KEY))
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
+        let assistant_raw = cc
+            .storage
+            .and_then(|storage| storage.get_string(ASSISTANT_KEY));
+        let assistant = Assistant::from_storage(assistant_raw.as_deref());
         let saved_path = session.image_path.clone();
         let saved_rois = session.rois.clone();
         let saved_params = session.params.clone();
@@ -248,6 +281,7 @@ impl App {
             paired_result: None,
             table: ObjectTableState::default(),
             pending_protocol: None,
+            assistant,
         };
         app.apply_theme(&cc.egui_ctx);
         if let Some(path) = saved_path {
@@ -397,6 +431,12 @@ impl App {
                         if ui.button(crate::text::t("Beispiel laden")).clicked() {
                             let next = (self.example_index + 1) % 3;
                             self.load_example(ctx, next);
+                        }
+                        if ui
+                            .small_button(tf!("Erste Schritte", "First steps"))
+                            .clicked()
+                        {
+                            self.assistant.reopen();
                         }
                         if self.image.is_some() {
                             ui.add_space(2.0);
@@ -1254,6 +1294,22 @@ impl App {
                 image.undo_roi();
             }
         });
+        if image.scale_file.is_none() {
+            ui.colored_label(
+                Color32::from_rgb(196, 120, 30),
+                advice::text(Problem::MissingScale, self.lang),
+            );
+        }
+        if image
+            .result
+            .as_ref()
+            .is_some_and(|result| result.blobs.len() < 3)
+        {
+            ui.colored_label(
+                Color32::from_rgb(196, 120, 30),
+                advice::text(Problem::TooFewObjects, self.lang),
+            );
+        }
         let channel_tex = image.channel_tex.clone();
         image.stage(
             ui,
@@ -1748,40 +1804,25 @@ impl App {
         let before_settings = self.channel_settings;
         let before_math = (self.math_a, self.math_b, self.math_op);
         let mut mode = self.channel_mode;
-        ui.horizontal(|ui| {
-            ui.label(crate::text::t("Vorschau"));
-            egui::ComboBox::from_id_salt("channel-view-mode")
-                .selected_text(channel_mode_label(mode))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut mode, ChannelMode::Original, crate::text::t("Original"));
-                    ui.selectable_value(
-                        &mut mode,
-                        ChannelMode::Composite,
-                        crate::text::t("Alle Kanäle (LUT)"),
-                    );
-                    ui.selectable_value(
-                        &mut mode,
-                        ChannelMode::Single(Channel::Red),
-                        crate::text::t("Nur Rot"),
-                    );
-                    ui.selectable_value(
-                        &mut mode,
-                        ChannelMode::Single(Channel::Green),
-                        crate::text::t("Nur Grün"),
-                    );
-                    ui.selectable_value(
-                        &mut mode,
-                        ChannelMode::Single(Channel::Blue),
-                        crate::text::t("Nur Blau"),
-                    );
-                    ui.selectable_value(
-                        &mut mode,
-                        ChannelMode::Single(Channel::Luma),
-                        crate::text::t("Graustufen"),
-                    );
-                    ui.selectable_value(&mut mode, ChannelMode::Math, crate::text::t("Kanalrechnung"));
-                });
+        ui.label(RichText::new(crate::text::t("Vorschau")).small().weak());
+        ui.horizontal_wrapped(|ui| {
+            for (choice, label) in [
+                (ChannelMode::Original, crate::text::t("Original")),
+                (ChannelMode::Composite, "LUT"),
+                (ChannelMode::Single(Channel::Red), crate::text::t("Rot")),
+                (ChannelMode::Single(Channel::Green), crate::text::t("Grün")),
+                (ChannelMode::Single(Channel::Blue), crate::text::t("Blau")),
+                (ChannelMode::Single(Channel::Luma), crate::text::t("Grau")),
+                (ChannelMode::Math, crate::text::t("A−B / A÷B")),
+            ] {
+                ui.selectable_value(&mut mode, choice, label);
+            }
         });
+        ui.label(
+            RichText::new(channel_mode_label(mode))
+                .small()
+                .weak(),
+        );
         if mode != self.channel_mode {
             self.channel_mode = mode;
             changed = true;
@@ -2349,7 +2390,9 @@ impl App {
                 );
             });
         }
-        ui.collapsing(crate::text::t("Gruppenvergleich"), |ui| {
+        egui::CollapsingHeader::new(crate::text::t("Gruppenvergleich"))
+            .default_open(true)
+            .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(
                     &mut self.paired_mode,
@@ -2610,6 +2653,15 @@ impl App {
                             );
                         }
                     }
+                    if advice::scale_mismatch(
+                        protocol.scale_um_per_px,
+                        self.image.as_ref().and_then(|image| image.scale_file),
+                    ) {
+                        ui.colored_label(
+                            Color32::from_rgb(196, 120, 30),
+                            advice::text(Problem::ProtocolMismatch, self.lang),
+                        );
+                    }
                     ui.separator();
                     ui.label(RichText::new(crate::text::t("Übernommene Werte")).strong());
                     egui::Grid::new("protocol-preview-grid")
@@ -2694,6 +2746,10 @@ impl App {
     }
 
     fn apply_protocol(&mut self, protocol: Protocol, ctx: &egui::Context) {
+        let mismatch = advice::scale_mismatch(
+            protocol.scale_um_per_px,
+            self.image.as_ref().and_then(|image| image.scale_file),
+        );
         self.params = protocol.params;
         self.protein_channel = protocol.protein_channel;
         self.protein_threshold = protocol.protein_threshold;
@@ -2715,7 +2771,275 @@ impl App {
         );
         self.set_size_fields();
         self.run_analysis(ctx);
-        self.status = crate::text::t("Protokoll geladen.").to_string();
+        self.status = if mismatch {
+            advice::text(Problem::ProtocolMismatch, self.lang).to_string()
+        } else {
+            crate::text::t("Protokoll geladen.").to_string()
+        };
+    }
+
+    fn apply_assistant_template(&mut self, kind: Template, ctx: &egui::Context) {
+        let mut protocol = Protocol::template(kind);
+        if let Some(image) = &self.image {
+            protocol.scale_um_per_px = image.scale_file;
+            protocol.scale_source = image.scale_source.clone();
+        }
+        self.apply_protocol(protocol, ctx);
+    }
+
+    fn assistant_window(&mut self, ctx: &egui::Context) {
+        if !self.assistant.open {
+            return;
+        }
+        let step = self.assistant.step;
+        let mut action = None;
+        let image_name = self.image.as_ref().map(|image| image.name.clone());
+        let scale_source = self
+            .image
+            .as_ref()
+            .map(|image| scale_source_label(&image.scale_source))
+            .unwrap_or_default();
+        let result = self.image.as_ref().and_then(|image| {
+            image.result.as_ref().map(|result| {
+                let mean_px = if result.blobs.is_empty() {
+                    0.0
+                } else {
+                    result.blobs.iter().map(|blob| blob.d_eq).sum::<f32>()
+                        / result.blobs.len() as f32
+                };
+                (
+                    result.blobs.len(),
+                    mean_px * image.factor(),
+                    image.unit(),
+                    image.qc.as_ref().map(|qc| qc.grade),
+                )
+            })
+        });
+        let suggestion = recommended_template(image_name.as_deref().unwrap_or(""));
+        let suggestion_label = match suggestion {
+            Template::Droplets => tf!("Tröpfchen", "Droplets"),
+            Template::Protein => tf!("Protein", "Protein"),
+            Template::Colocalization => tf!("Kolokalisation", "Colocalization"),
+        };
+
+        egui::Window::new(tf!("Erste Schritte", "First steps"))
+            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .collapsible(false)
+            .resizable(false)
+            .default_width(500.0)
+            .show(ctx, |ui| {
+                ui.set_max_width(480.0);
+                ui.label(
+                    RichText::new(tf!(
+                        "Schritt {} von 4",
+                        "Step {} of 4",
+                        step + 1
+                    ))
+                    .small()
+                    .strong()
+                    .color(Color32::from_rgb(16, 150, 120)),
+                );
+                ui.add_space(4.0);
+                match step {
+                    0 => {
+                        ui.label(
+                            RichText::new(tf!(
+                                "Willkommen. In vier kurzen Schritten kommen Sie zum ersten Ergebnis.",
+                                "Welcome. Four short steps bring you to your first result."
+                            ))
+                            .size(18.0)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(tf!(
+                            "1. Bild laden. Sie können ein eigenes Bild wählen oder das Beispiel nehmen.",
+                            "1. Load an image. Choose your own image or use the demo."
+                        ));
+                        if let Some(name) = &image_name {
+                            ui.colored_label(
+                                Color32::from_rgb(16, 150, 120),
+                                tf!("Geladen: {}", "Loaded: {}", name),
+                            );
+                        } else {
+                            ui.horizontal(|ui| {
+                                if ui.button(tf!("Bild laden …", "Load image …")).clicked() {
+                                    action = Some(AssistantAction::Pick);
+                                }
+                                if ui.button(tf!("Beispiel laden", "Load demo")).clicked() {
+                                    action = Some(AssistantAction::Demo);
+                                }
+                            });
+                        }
+                    }
+                    1 => {
+                        ui.label(
+                            RichText::new(tf!(
+                                "2. Maßstab setzen. Ohne Maßstab sind alle Werte in Pixel.",
+                                "2. Set the scale. Without a scale all values are in pixels."
+                            ))
+                            .size(18.0)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        if image_name.is_none() {
+                            ui.label(tf!(
+                                "Noch kein Bild geladen. Sie können diesen Schritt überspringen.",
+                                "No image loaded yet. You can skip this step."
+                            ));
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label(tf!("µm pro Pixel", "µm per pixel"));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.scale_input)
+                                        .desired_width(90.0),
+                                );
+                                if ui.button(tf!("Übernehmen", "Apply")).clicked() {
+                                    action = Some(AssistantAction::ApplyScale);
+                                }
+                                if ui.button(tf!("Maßstab zeichnen", "Draw scale")).clicked() {
+                                    action = Some(AssistantAction::DrawScale);
+                                }
+                            });
+                            if !scale_source.is_empty() {
+                                ui.label(
+                                    RichText::new(tf!(
+                                        "Aktuell: {}",
+                                        "Current: {}",
+                                        scale_source
+                                    ))
+                                    .small()
+                                    .weak(),
+                                );
+                            }
+                        }
+                    }
+                    2 => {
+                        ui.label(
+                            RichText::new(tf!(
+                                "3. Passendes Protokoll. Eine Vorlage setzt Kanal, Schwelle und Gruppe.",
+                                "3. Matching protocol. A template sets channel, threshold and group."
+                            ))
+                            .size(18.0)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.colored_label(
+                            Color32::from_rgb(16, 150, 120),
+                            tf!("Vorschlag: {}", "Suggested: {}", suggestion_label),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(tf!("Vorschlag übernehmen", "Use suggestion")).clicked() {
+                                action = Some(AssistantAction::Template(suggestion));
+                            }
+                            if ui.button(tf!("Tröpfchen", "Droplets")).clicked() {
+                                action = Some(AssistantAction::Template(Template::Droplets));
+                            }
+                            if ui.button(tf!("Protein", "Protein")).clicked() {
+                                action = Some(AssistantAction::Template(Template::Protein));
+                            }
+                            if ui.button(tf!("Kolokalisation", "Colocalization")).clicked() {
+                                action =
+                                    Some(AssistantAction::Template(Template::Colocalization));
+                            }
+                        });
+                        ui.label(
+                            RichText::new(tf!(
+                                "Die Vorlage ist ein Startpunkt. Sie können später jede Einstellung ändern.",
+                                "The template is a starting point. You can change every setting later."
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
+                    _ => {
+                        ui.label(
+                            RichText::new(tf!(
+                                "4. Auswerten. Das Ergebnis steht direkt hier.",
+                                "4. Analyse. The result appears right here."
+                            ))
+                            .size(18.0)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        if image_name.is_none() {
+                            ui.label(tf!(
+                                "Für das Ergebnis fehlt noch ein Bild.",
+                                "A result still needs an image."
+                            ));
+                            if ui
+                                .button(tf!(
+                                    "Beispiel laden und auswerten",
+                                    "Load demo and analyse"
+                                ))
+                                .clicked()
+                            {
+                                action = Some(AssistantAction::DemoEvaluate);
+                            }
+                        } else if let Some((count, mean, unit, grade)) = result {
+                            ui.label(
+                                RichText::new(tf!(
+                                    "Fertig: {} Objekte · Mittelwert Ø {:.2} {} · QC {}",
+                                    "Done: {} objects · mean Ø {:.2} {} · QC {}",
+                                    count,
+                                    mean,
+                                    unit,
+                                    crate::text::grade(grade.unwrap_or(0))
+                                ))
+                                .strong(),
+                            );
+                            ui.label(tf!(
+                                "Prüfen Sie die gelben Ringe am Bild. Dann können Sie den Bericht speichern.",
+                                "Check the yellow rings on the image. Then you can save the report."
+                            ));
+                        } else {
+                            ui.label(tf!(
+                                "Das Bild ist geladen, aber noch nicht ausgewertet.",
+                                "The image is loaded but not analysed yet."
+                            ));
+                            if ui.button(tf!("Jetzt auswerten", "Analyse now")).clicked() {
+                                action = Some(AssistantAction::Evaluate);
+                            }
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(tf!("Überspringen", "Skip")).clicked() {
+                        action = Some(AssistantAction::Skip);
+                    }
+                    if step + 1 < crate::assistant::STEP_COUNT {
+                        if ui.button(tf!("Weiter", "Next")).clicked() {
+                            action = Some(AssistantAction::Next);
+                        }
+                    } else if ui.button(tf!("Fertig", "Finish")).clicked() {
+                        action = Some(AssistantAction::Finish);
+                    }
+                });
+            });
+
+        match action {
+            Some(AssistantAction::Pick) => self.pick_image(ctx),
+            Some(AssistantAction::Demo) => {
+                self.load_demo(ctx);
+                self.assistant.next();
+            }
+            Some(AssistantAction::ApplyScale) => self.apply_scale_text(ctx),
+            Some(AssistantAction::DrawScale) => {
+                self.assistant.finish();
+                self.start_calibration();
+            }
+            Some(AssistantAction::Template(kind)) => {
+                self.apply_assistant_template(kind, ctx);
+                self.assistant.next();
+            }
+            Some(AssistantAction::Evaluate) => self.run_analysis(ctx),
+            Some(AssistantAction::DemoEvaluate) => self.load_demo(ctx),
+            Some(AssistantAction::Skip) => self.assistant.skip(),
+            Some(AssistantAction::Next) => self.assistant.next(),
+            Some(AssistantAction::Finish) => self.assistant.finish(),
+            None => {}
+        }
     }
 
     fn pick_image(&mut self, ctx: &egui::Context) {
@@ -2732,10 +3056,8 @@ impl App {
         self.table = ObjectTableState::default();
         let loaded = match import::load(path, 0) {
             Ok(loaded) => loaded,
-            Err(error) => {
-                self.status = crate::text::error(&format!(
-                    "Bild konnte nicht gelesen werden: {error}"
-                ));
+            Err(_) => {
+                self.status = advice::text(Problem::UnreadableImage, self.lang).to_string();
                 return;
             }
         };
@@ -2828,10 +3150,8 @@ impl App {
         };
         let loaded = match import::load(&path, self.page) {
             Ok(loaded) => loaded,
-            Err(error) => {
-                self.status = crate::text::error(&format!(
-                    "Ebene konnte nicht gelesen werden: {error}"
-                ));
+            Err(_) => {
+                self.status = advice::text(Problem::UnreadableImage, self.lang).to_string();
                 return;
             }
         };
@@ -3498,6 +3818,7 @@ impl eframe::App for App {
             Tab::Qc => {}
         }
         self.central_panel(ctx);
+        self.assistant_window(ctx);
         if self.image.as_ref().is_some_and(|image| image.roi_dirty) {
             if let Some(image) = &mut self.image {
                 image.roi_dirty = false;
@@ -3554,6 +3875,7 @@ impl eframe::App for App {
         if let Ok(text) = serde_json::to_string(&session) {
             storage.set_string(SESSION_KEY, text);
         }
+        storage.set_string(ASSISTANT_KEY, self.assistant.to_json());
     }
 }
 
@@ -4104,6 +4426,17 @@ fn object_table(
             }
         });
 
+        ui.horizontal(|ui| {
+            if ui
+                .small_button(tf!(
+                    "Alle sichtbaren auswählen",
+                    "Select all visible"
+                ))
+                .clicked()
+            {
+                state.selected = visible.iter().map(|blob| blob.id).collect();
+            }
+        });
         if !state.selected.is_empty() {
             let selected: Vec<&Blob> = blobs
                 .iter()
@@ -4494,6 +4827,14 @@ mod tests {
         assert_eq!(back.image_path.as_deref(), Some("/tmp/bild.png"));
         assert_eq!(back.rois.len(), 1);
         assert!(back.flat_field);
+    }
+
+    #[test]
+    fn assistant_suggests_a_protocol_from_the_file_name() {
+        assert_eq!(recommended_template("Perilipin_protein.tif"), Template::Protein);
+        assert_eq!(recommended_template("coloc_01.png"), Template::Colocalization);
+        assert_eq!(recommended_template("colok_02.png"), Template::Colocalization);
+        assert_eq!(recommended_template("droplet_01.png"), Template::Droplets);
     }
 
     #[test]

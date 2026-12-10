@@ -5,8 +5,10 @@
 
 #[macro_use]
 mod text;
+mod advice;
 mod ai;
 mod app;
+mod assistant;
 mod batch;
 mod cli;
 mod export;

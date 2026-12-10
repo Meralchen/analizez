@@ -1,5 +1,6 @@
 //! Headless batch mode: `analizez --batch <folder> --protocol <json> --out <csv>`.
 
+use crate::batch;
 use crate::import;
 use crate::protocol::Protocol;
 use analizez_core::{analyze_with_intensity, qc, read_metadata};
@@ -7,40 +8,25 @@ use std::path::Path;
 
 pub fn run(folder: &Path, protocol_path: &Path, out: &Path) -> Result<usize, String> {
     let protocol = Protocol::load(protocol_path)?;
-    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(folder)
-        .map_err(|error| format!("Ordner nicht lesbar: {error}"))?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| {
-            path.is_file()
-                && path
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .map(|value| {
-                        matches!(
-                            value.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "webp"
-                        )
-                    })
-                    .unwrap_or(false)
-        })
-        .collect();
-    files.sort();
+    let files = batch::collect_images(folder, &protocol.group)?;
     if files.is_empty() {
         return Err("Keine Bilddateien im Ordner gefunden.".to_string());
     }
+    batch::ensure_uniform_scale(&files, protocol.scale_um_per_px, analizez_core::Lang::De)?;
 
     let mut rows = String::from(
         "\u{FEFF}Bild;Gruppe;Nr;X;Y;Durchmesser;Flaeche;Rundheit;Soliditaet;Massstab_um_px;Massstab_Quelle;QC\r\n",
     );
     let mut images = 0usize;
-    for path in &files {
-        let name = path
+    for file in &files {
+        let name = file
+            .path
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or("Bild")
             .to_string();
-        let loaded = import::load(path, 0)?;
-        let metadata = read_metadata(path);
+        let loaded = import::load(&file.path, 0)?;
+        let metadata = read_metadata(&file.path);
         let (scale, source) = metadata
             .candidates
             .iter()
@@ -54,7 +40,7 @@ pub fn run(folder: &Path, protocol_path: &Path, out: &Path) -> Result<usize, Str
             rows.push_str(&format!(
                 "{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
                 csv(&name),
-                csv(&protocol.group),
+                csv(&file.group),
                 blob.id,
                 num(blob.cx * factor, 2),
                 num(blob.cy * factor, 2),
@@ -90,12 +76,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cli_writes_a_csv_for_a_folder() {
+    fn cli_writes_a_csv_for_a_folder_with_a_subgroup() {
         let dir = std::env::temp_dir().join(format!("analizez-cli-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("Gruppe_B")).unwrap();
         analizez_core::demo_image()
             .save(dir.join("bild.png"))
+            .unwrap();
+        analizez_core::demo_image()
+            .save(dir.join("Gruppe_B").join("bild_b.png"))
             .unwrap();
         let protocol_path = dir.join("protokoll.json");
         Protocol::new(analizez_core::Params::default())
@@ -103,10 +92,11 @@ mod tests {
             .unwrap();
         let out = dir.join("ergebnis.csv");
         let count = run(&dir, &protocol_path, &out).unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(count, 2);
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.contains("Durchmesser"));
-        assert!(text.contains("bild.png"));
+        assert!(text.contains("\"bild.png\";\"A\""));
+        assert!(text.contains("\"bild_b.png\";\"Gruppe_B\""));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

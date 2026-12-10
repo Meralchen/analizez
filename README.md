@@ -74,6 +74,13 @@ Die neue App baut auf derselben Idee auf.
 - **Protokolle:** Version und Prüfsumme, Warnung bei alten oder unvollständigen
   Dateien, Vorschau der übernommenen Werte und Vorlagen für Tröpfchen, Protein
   und Kolokalisation.
+- **Erste Schritte:** vier überspringbare Schritte vom Bild bis zum Ergebnis.
+  Der Zustand bleibt beim nächsten Start erhalten.
+- **Fehlermeldungen mit Rat:** fehlender Maßstab, unlesbares Bild, zu wenige
+  Objekte, unpassendes Protokoll und gemischte Maßstäbe nennen direkt die
+  nächste Handlung.
+- **Gruppen im Stapel:** Unterordner werden automatisch zu Gruppen. Eine dritte
+  CSV fasst Bilder, Objekte und Mittelwerte je Gruppe zusammen.
 - **Browser:** Sprachschalter Deutsch/Englisch wie in der nativen App.
 - **Statistik:** zwei oder drei Gruppen mit Kruskal-Wallis, paarweisen
   Dunn-Vergleichen und Holm-Korrektur; Stichprobengröße je Gruppe und Hinweis,
@@ -258,10 +265,11 @@ Der Workflow **Alpha Release** macht das automatisch:
    und schiebt den Commit auf `main`.
 4. Er baut die native App mit
    `cargo build --release --manifest-path native/Cargo.toml` und
-   erstellt das Release `v<Version>` mit zwei Dateien:
+   erstellt das Release `v<Version>` mit den beiden EXEs, dem Handbuch und
+   Bildern:
    - `analizez-windows-x86_64.exe` (portable, native App ohne Konsole)
    - `analizez-windows-x86_64-console.exe` (gleiche App mit Konsolenfenster)
-   - `analizez-handbuch.pdf` (deutsches Handbuch, sechs Seiten)
+   - `analizez-handbuch.pdf` (deutsches Handbuch, neun Seiten)
 5. Er stößt den Workflow **Web-App** an, damit die Browser-Version dieselbe
    Nummer bekommt.
 
