@@ -1,16 +1,18 @@
 name: Alpha Release
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       source_url:
-        description: Quellpaket (tar.xz)
-        required: true
-        default: https://files.catbox.moe/8b565w.xz
+        description: Optionales Quellpaket (tar.xz) für den ersten Lauf
+        required: false
+        default: ""
       source_sha:
         description: SHA-256 des Quellpakets
-        required: true
-        default: 76f072d70d641f47e32ab38ae762dadac2b0239be0d654e67fa5225495882440
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -23,7 +25,10 @@ concurrency:
 jobs:
   windows:
     name: Alpha für Windows bauen
+    # The version commit from this workflow must not start another build.
+    if: ${{ github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Alpha v') }}
     runs-on: windows-latest
+
     steps:
       - name: Code holen
         uses: actions/checkout@v4
@@ -35,8 +40,9 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Quellstand übernehmen
+      - name: Optionales Quellpaket übernehmen
         shell: bash
+        if: ${{ inputs.source_url != '' }}
         run: |
           set -euo pipefail
           curl -fsSL "${{ inputs.source_url }}" -o analizez-src.tar.xz
@@ -56,7 +62,7 @@ jobs:
           pathlib.Path("analizez-src.tar.xz").unlink()
           pathlib.Path("native-update.marker").unlink(missing_ok=True)
           PY
-          # Das Paket bringt seine Bauversion mit. Für die nächste Alpha zählt main.
+          # Die Version kommt immer aus main, nicht aus dem Paket.
           git checkout HEAD -- VERSION
 
       - name: Nächste Alpha-Version
@@ -65,16 +71,50 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(cat VERSION)
+
           if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
             VERSION=$(python scripts/next_alpha.py "$VERSION")
           fi
-          echo "$VERSION" > VERSION
+
+          NUMBER=${VERSION%%.*}
+          LETTER=${VERSION##*.}
+          INDEX=$(python -c "print(ord('$LETTER') - 96)")
+          SEMVER="$NUMBER.$INDEX.0"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
+
+          python - "$VERSION" "$SEMVER" <<'PY'
+          import json
+          import pathlib
+          import re
+          import sys
+
+          version, semver = sys.argv[1], sys.argv[2]
+          root = pathlib.Path(".")
+          (root / "VERSION").write_text(version + "\n", encoding="utf-8")
+          (root / "src-tauri/src/version.rs").write_text(
+              f'pub const ALPHA_VERSION: &str = "{version}";\n', encoding="utf-8"
+          )
+          (root / "web/js/version.js").write_text(
+              f'window.ANALIZEZ_VERSION = "{version}";\n', encoding="utf-8"
+          )
+          cargo = root / "src-tauri/Cargo.toml"
+          text = cargo.read_text(encoding="utf-8")
+          text = re.sub(r'(?m)^version = ".*"$', f'version = "{semver}"', text, count=1)
+          cargo.write_text(text, encoding="utf-8")
+          config = root / "src-tauri/tauri.conf.json"
+          data = json.loads(config.read_text(encoding="utf-8"))
+          data["version"] = semver
+          config.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+
           git config user.name "Meralchen"
           git config user.email "67538314+Meralchen@users.noreply.github.com"
           git add -A
-          git commit -m "Alpha v$VERSION"
-          git push origin HEAD:main
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if ! git diff --cached --quiet; then
+            git commit -m "Alpha v$VERSION"
+            git push origin HEAD:main
+          fi
           echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Rust einrichten
@@ -94,6 +134,9 @@ jobs:
           Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64.exe"
           cargo build --release --manifest-path native/Cargo.toml -p analizez --features console
           Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64-console.exe"
+          Copy-Item -LiteralPath "docs/handbuch/analizez-handbuch.pdf" -Destination "dist/analizez-handbuch.pdf"
+          Copy-Item -LiteralPath "shots/native/16-objekttabelle.png" -Destination "dist/objekttabelle.png"
+          Copy-Item -LiteralPath "shots/native/17-kanalansicht.png" -Destination "dist/kanalansicht.png"
           Copy-Item -LiteralPath "shots/native/12-english.png" -Destination "dist/sprachschalter.png"
           Copy-Item -LiteralPath "shots/native/15-example-de-clean.png" -Destination "dist/beispiel.png"
           Get-ChildItem -Path dist
@@ -111,11 +154,12 @@ jobs:
 
             ### Neu in dieser Alpha
 
-            - **Deutsch/Englisch:** Schalter oben rechts. Bericht, Methodentext, QC-Gründe und Meldungen wechseln mit. Deutsch bleibt voreingestellt.
-            - **Beispiel laden:** drei eingebaute Bilder mit bekannter Tröpfchenzahl und Größe. Die App zeigt „bestanden“ oder „nicht bestanden“.
-            - **ROI:** verschieben und Größe ändern mit der Maus; „Rückgängig“ und Strg+Z nehmen die letzte ROI-Aktion zurück.
-            - **Große Bilder:** ab 24 Megapixeln läuft die Messung in Kacheln, pixelgleich zur vollen Auswertung. Messwerte in `docs/kacheln-benchmark.md`.
-            - **Handbuch:** sechs Seiten Deutsch als eigene PDF.
+            - **Statistik:** Kruskal-Wallis mit paarweisen Dunn-Vergleichen und Holm-Korrektur, Stichprobengröße je Gruppe, Warnung bei kleinen Gruppen. Gepaarter t-Test und Wilcoxon-Test für zwei Messreihen. Alles im PDF und als CSV.
+            - **Objekttabelle:** sortierbar, filterbar, Klick springt zum Objekt, Mehrfachauswahl zeigt Summen.
+            - **Kanalansicht:** Rot/Grün/Blau einzeln mit LUT und eigenem Kontrast, Composite und Kanalrechnung A−B oder A/B als Vorschau.
+            - **Protokolle:** Version und Prüfsumme, Warnungen bei alten oder unvollständigen Dateien, Vorschau vor dem Übernehmen, Vorlagen für Tröpfchen, Protein und Kolokalisation.
+            - **Browser:** Deutsch/Englisch wie in der nativen App.
+            - **Release:** Jeder Push auf `main` baut automatisch die nächste Alpha.
 
             ### Windows
 
@@ -126,9 +170,9 @@ jobs:
 
             ### Bilder
 
-            ![Sprachschalter Deutsch/Englisch](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/sprachschalter.png)
+            ![Objekttabelle](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/objekttabelle.png)
 
-            ![Beispiel mit bekannter Wahrheit](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/beispiel.png)
+            ![Kanalansicht](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/kanalansicht.png)
 
             ### Web-App
 
@@ -141,9 +185,11 @@ jobs:
           files: |
             dist/analizez-windows-x86_64.exe
             dist/analizez-windows-x86_64-console.exe
+            dist/analizez-handbuch.pdf
+            dist/objekttabelle.png
+            dist/kanalansicht.png
             dist/sprachschalter.png
             dist/beispiel.png
-            docs/handbuch/analizez-handbuch.pdf
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
