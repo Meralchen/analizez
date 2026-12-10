@@ -1,7 +1,8 @@
 //! Short PDF report with the control image, settings and key numbers.
 
 use analizez_core::{
-    Blob, Channel, Comparison, ImageStats, Lang, Params, Polarity, Qc, RepeatReport,
+    Blob, Channel, Comparison, ImageStats, Lang, MultiComparison, PairedComparison, Params,
+    Polarity, Qc, RepeatReport,
 };
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Write;
@@ -10,6 +11,9 @@ use std::path::Path;
 #[derive(Default)]
 pub struct ReportExtras {
     pub comparison: Option<Comparison>,
+    pub multi: Option<MultiComparison>,
+    pub paired: Option<PairedComparison>,
+    pub group_labels: Vec<String>,
     pub label_a: String,
     pub label_b: String,
     pub repeat: Option<RepeatReport>,
@@ -212,6 +216,89 @@ pub fn pdf(
             comparison.welch_p
         ));
     }
+    if let Some(multi) = &extras.multi {
+        for (index, group) in multi.groups.iter().enumerate() {
+            let label = extras
+                .group_labels
+                .get(index)
+                .map(String::as_str)
+                .unwrap_or("?");
+            lines.push(lf!(
+                "Gruppe {label}: n={} | Mittel {:.2} | Median {:.2} | SD {:.2}",
+                "Group {label}: n={} | mean {:.2} | median {:.2} | SD {:.2}",
+                group.n,
+                group.mean,
+                group.median,
+                group.sd
+            ));
+        }
+        lines.push(lf!(
+            "Kruskal-Wallis: H {:.3} | df {} | p {:.4}",
+            "Kruskal-Wallis: H {:.3} | df {} | p {:.4}",
+            multi.kruskal_h,
+            multi.kruskal_df,
+            multi.kruskal_p
+        ));
+        for pair in &multi.pairs {
+            let a = extras
+                .group_labels
+                .get(pair.a)
+                .map(String::as_str)
+                .unwrap_or("?");
+            let b = extras
+                .group_labels
+                .get(pair.b)
+                .map(String::as_str)
+                .unwrap_or("?");
+            lines.push(lf!(
+                "Paar {}-{}: z {:.2} | p roh {:.4} | p Holm {:.4} | signifikant: {}",
+                "Pair {}-{}: z {:.2} | raw p {:.4} | Holm p {:.4} | significant: {}",
+                a,
+                b,
+                pair.z,
+                pair.p_raw,
+                pair.p_adjusted,
+                if pair.significant {
+                    lf!("ja", "yes")
+                } else {
+                    lf!("nein", "no")
+                }
+            ));
+        }
+        if let Some(warning) = &multi.warning {
+            lines.push(lf!(
+                "Hinweis: {}",
+                "Note: {}",
+                stats_warning_text(lang, warning)
+            ));
+        }
+    }
+    if let Some(paired) = &extras.paired {
+        lines.push(lf!(
+            "Gepaart: n={} | Mittel A {:.2} | Mittel B {:.2} | Differenz {:.2} ± {:.2}",
+            "Paired: n={} | mean A {:.2} | mean B {:.2} | difference {:.2} ± {:.2}",
+            paired.n,
+            paired.mean_a,
+            paired.mean_b,
+            paired.mean_diff,
+            paired.sd_diff
+        ));
+        lines.push(lf!(
+            "Gepaarter t-Test: t {:.3} | p {:.4} | Wilcoxon W {:.1} | p {:.4}",
+            "Paired t-test: t {:.3} | p {:.4} | Wilcoxon W {:.1} | p {:.4}",
+            paired.t,
+            paired.p,
+            paired.wilcoxon_w,
+            paired.wilcoxon_p
+        ));
+        if let Some(warning) = &paired.warning {
+            lines.push(lf!(
+                "Hinweis: {}",
+                "Note: {}",
+                stats_warning_text(lang, warning)
+            ));
+        }
+    }
     lines.push(String::new());
     lines.push(lf!("Methoden", "Methods").to_string());
     for chunk in wrap(methods, 92) {
@@ -332,6 +419,46 @@ pub fn pdf(
             ));
         } else {
             stat_lines.push(lf!("Kein Gruppenvergleich gesetzt.", "No group comparison set.").to_string());
+        }
+        if let Some(multi) = &extras.multi {
+            for (index, group) in multi.groups.iter().enumerate() {
+                let label = extras
+                    .group_labels
+                    .get(index)
+                    .map(String::as_str)
+                    .unwrap_or("?");
+                stat_lines.push(format!(
+                    "{label}: n={} · Median {:.2} · IQR {:.2}–{:.2}",
+                    group.n, group.median, group.min, group.max
+                ));
+            }
+            stat_lines.push(lf!(
+                "Kruskal-Wallis H {:.3} · df {} · p {:.4}",
+                "Kruskal-Wallis H {:.3} · df {} · p {:.4}",
+                multi.kruskal_h,
+                multi.kruskal_df,
+                multi.kruskal_p
+            ));
+            for pair in &multi.pairs {
+                let a = extras.group_labels.get(pair.a).map(String::as_str).unwrap_or("?");
+                let b = extras.group_labels.get(pair.b).map(String::as_str).unwrap_or("?");
+                stat_lines.push(lf!(
+                    "{a}-{b}: p roh {:.4} · p Holm {:.4}",
+                    "{a}-{b}: raw p {:.4} · Holm p {:.4}",
+                    pair.p_raw,
+                    pair.p_adjusted
+                ));
+            }
+        }
+        if let Some(paired) = &extras.paired {
+            stat_lines.push(lf!(
+                "Gepaart n={} · t {:.3} · p {:.4} · Wilcoxon p {:.4}",
+                "Paired n={} · t {:.3} · p {:.4} · Wilcoxon p {:.4}",
+                paired.n,
+                paired.t,
+                paired.p,
+                paired.wilcoxon_p
+            ));
         }
         stat_lines.push(
             lf!(
@@ -526,6 +653,47 @@ mod tests {
     }
 
     #[test]
+    fn report_contains_kruskal_wallis_and_paired_results() {
+        let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
+        let stats = ImageStats::default();
+        let multi = analizez_core::stats::kruskal_wallis(&[
+            vec![1.0, 2.0, 3.0],
+            vec![4.0, 5.0, 6.0],
+            vec![7.0, 8.0, 9.0],
+        ]);
+        let paired = analizez_core::stats::paired(&[1.0, 2.0, 3.0], &[2.0, 3.0, 4.0]);
+        let extras = ReportExtras {
+            multi: Some(multi),
+            paired: Some(paired),
+            group_labels: vec!["A".to_string(), "B".to_string(), "C".to_string()],
+            ..Default::default()
+        };
+        let path = std::env::temp_dir().join(format!(
+            "analizez-report-stats-{}.pdf",
+            std::process::id()
+        ));
+        pdf(
+            &path,
+            "test.png",
+            &image,
+            &[],
+            &stats,
+            &Params::default(),
+            1.0,
+            None,
+            "Testmethoden.",
+            Lang::De,
+            &extras,
+        )
+        .expect("pdf");
+        let data = std::fs::read(&path).expect("read pdf");
+        assert!(data.windows(14).any(|window| window == b"Kruskal-Wallis"));
+        assert!(data.windows(7).any(|window| window == b"Gepaart"));
+        assert!(data.windows(8).any(|window| window == b"Paar A-B"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn english_report_has_english_headings_and_methods() {
         let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
         let stats = ImageStats::default();
@@ -593,6 +761,40 @@ fn polarity_label(value: &Polarity) -> &'static str {
         Polarity::Auto => "Automatisch",
         Polarity::Dark => "Dunkle Kügelchen auf hell",
         Polarity::Bright => "Helle Kügelchen auf dunkel",
+    }
+}
+
+fn stats_warning_text(lang: Lang, text: &str) -> String {
+    match text {
+        "Mindestens zwei Gruppen sind nötig." => {
+            if lang == Lang::De {
+                text.to_string()
+            } else {
+                "At least two groups are needed.".to_string()
+            }
+        }
+        "Mindestens eine Gruppe hat weniger als zwei Werte. Der Test braucht mindestens zwei Werte pro Gruppe." => {
+            if lang == Lang::De {
+                text.to_string()
+            } else {
+                "At least one group has fewer than two values. The test needs at least two values per group.".to_string()
+            }
+        }
+        "Keine vollständigen Wertepaare gefunden." => {
+            if lang == Lang::De {
+                text.to_string()
+            } else {
+                "No complete pairs found.".to_string()
+            }
+        }
+        "Weniger als sechs Paare: Der Test ist wenig aussagekräftig. Die p-Werte sind unsicher." => {
+            if lang == Lang::De {
+                text.to_string()
+            } else {
+                "Fewer than six pairs: the test has little power. The p-values are uncertain.".to_string()
+            }
+        }
+        other => other.to_string(),
     }
 }
 

@@ -70,6 +70,10 @@ pub struct ImageState {
     pub calib_points: Vec<Pos2>,
     pub roi_drag: Option<RoiDrag>,
     pub roi_history: RoiHistory,
+    /// Display-only channel composite. Measurement still uses `image`.
+    pub channel_tex: Option<TextureHandle>,
+    /// One-shot request from the object table to scroll to a blob.
+    pub focus_request: Option<usize>,
 }
 
 impl ImageState {
@@ -194,6 +198,7 @@ impl ImageState {
         show_ids: bool,
         status: &str,
         blind: bool,
+        display: Option<&TextureHandle>,
     ) {
         let stage_bg = Color32::from_rgb(12, 17, 16);
         Frame::none().fill(stage_bg).show(ui, |ui| {
@@ -249,7 +254,17 @@ impl ImageState {
                 .show(ui, |ui| {
                     let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
                     let rect = response.rect;
-                    painter.image(self.texture.id(), rect, uv, Color32::WHITE);
+                    let texture_id = display.unwrap_or(&self.texture).id();
+                    painter.image(texture_id, rect, uv, Color32::WHITE);
+
+                    if let Some(id) = self.focus_request.take() {
+                        if let Some(blob) = blobs.iter().find(|blob| blob.id == id) {
+                            let center = rect.min
+                                + egui::vec2(blob.cx * to_screen, blob.cy * to_screen);
+                            let target = Rect::from_center_size(center, egui::vec2(96.0, 96.0));
+                            ui.scroll_to_rect(target, Some(Align::Center));
+                        }
+                    }
 
                     if show_mask {
                         if let Some(texture) = &self.mask_tex {

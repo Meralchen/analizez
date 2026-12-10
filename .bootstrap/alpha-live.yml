@@ -1,0 +1,157 @@
+name: Alpha Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url:
+        description: Quellpaket (tar.xz)
+        required: true
+        default: https://files.catbox.moe/8b565w.xz
+      source_sha:
+        description: SHA-256 des Quellpakets
+        required: true
+        default: 76f072d70d641f47e32ab38ae762dadac2b0239be0d654e67fa5225495882440
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: alpha-release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Alpha für Windows bauen
+    runs-on: windows-latest
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Quellstand übernehmen
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL "${{ inputs.source_url }}" -o analizez-src.tar.xz
+          python - <<'PY'
+          import hashlib
+          import io
+          import pathlib
+          import tarfile
+
+          payload = pathlib.Path("analizez-src.tar.xz").read_bytes()
+          digest = hashlib.sha256(payload).hexdigest()
+          expected = "${{ inputs.source_sha }}"
+          if digest != expected:
+              raise SystemExit(f"Quellpaket beschädigt: {digest}")
+          with tarfile.open(fileobj=io.BytesIO(payload), mode="r:xz") as archive:
+              archive.extractall(".", filter="data")
+          pathlib.Path("analizez-src.tar.xz").unlink()
+          pathlib.Path("native-update.marker").unlink()
+          PY
+          # Das Paket bringt seine Bauversion mit. Für die nächste Alpha zählt main.
+          git checkout HEAD -- VERSION
+
+      - name: Nächste Alpha-Version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(cat VERSION)
+          if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
+            VERSION=$(python scripts/next_alpha.py "$VERSION")
+          fi
+          echo "$VERSION" > VERSION
+          git config user.name "Meralchen"
+          git config user.email "67538314+Meralchen@users.noreply.github.com"
+          git add -A
+          git commit -m "Alpha v$VERSION"
+          git push origin HEAD:main
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Rust einrichten
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust-Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
+
+      - name: Windows-App bauen und sammeln
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --manifest-path native/Cargo.toml
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64.exe"
+          cargo build --release --manifest-path native/Cargo.toml -p analizez --features console
+          Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64-console.exe"
+          Copy-Item -LiteralPath "shots/native/12-english.png" -Destination "dist/sprachschalter.png"
+          Copy-Item -LiteralPath "shots/native/15-example-de-clean.png" -Destination "dist/beispiel.png"
+          Get-ChildItem -Path dist
+
+      - name: Release erstellen
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ steps.version.outputs.release_sha }}
+          name: analizez Alpha v${{ steps.version.outputs.version }}
+          body: |
+            ## analizez Alpha v${{ steps.version.outputs.version }}
+
+            Fettkugeln und Partikel in Mikroskopbildern messen.
+
+            ### Neu in dieser Alpha
+
+            - **Deutsch/Englisch:** Schalter oben rechts. Bericht, Methodentext, QC-Gründe und Meldungen wechseln mit. Deutsch bleibt voreingestellt.
+            - **Beispiel laden:** drei eingebaute Bilder mit bekannter Tröpfchenzahl und Größe. Die App zeigt „bestanden“ oder „nicht bestanden“.
+            - **ROI:** verschieben und Größe ändern mit der Maus; „Rückgängig“ und Strg+Z nehmen die letzte ROI-Aktion zurück.
+            - **Große Bilder:** ab 24 Megapixeln läuft die Messung in Kacheln, pixelgleich zur vollen Auswertung. Messwerte in `docs/kacheln-benchmark.md`.
+            - **Handbuch:** sechs Seiten Deutsch als eigene PDF.
+
+            ### Windows
+
+            - `analizez-windows-x86_64.exe` – portable App ohne Konsolenfenster.
+            - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsole.
+            - `analizez-handbuch.pdf` – Handbuch für die Auswertung.
+            - Kein Installer. SmartScreen kann beim ersten Start warnen.
+
+            ### Bilder
+
+            ![Sprachschalter Deutsch/Englisch](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/sprachschalter.png)
+
+            ![Beispiel mit bekannter Wahrheit](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/beispiel.png)
+
+            ### Web-App
+
+            https://meralchen.github.io/analizez/
+
+            ### Noch offen
+
+            - Die Windows-Dateien sind nicht signiert. SmartScreen bleibt ein Hinweis.
+            - Die Beispielbilder prüfen die Rechnung, nicht die Biologie.
+          files: |
+            dist/analizez-windows-x86_64.exe
+            dist/analizez-windows-x86_64-console.exe
+            dist/sprachschalter.png
+            dist/beispiel.png
+            docs/handbuch/analizez-handbuch.pdf
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
+          make_latest: true
+
+      - name: Web-App aktualisieren
+        if: success()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main

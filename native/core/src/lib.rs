@@ -1,6 +1,7 @@
 pub mod align;
 pub mod analysis;
 pub mod blind;
+pub mod channels;
 pub mod classifier;
 pub mod cloud;
 pub mod demo;
@@ -33,10 +34,14 @@ pub use qc::{qc, Qc};
 pub use repeat::{compare, fingerprint, RepeatReport};
 pub use roi::{rasterize, Roi, RoiHistory, RoiSnapshot, Shape};
 pub use stats::{
-    boxplot_image, boxplot_png, compare as compare_groups, Comparison, GroupStats,
+    boxplot_image, boxplot_png, compare as compare_groups, kruskal_wallis, paired, Comparison,
+    GroupStats, MultiComparison, PairedComparison, PairwiseComparison,
 };
 pub use measure::{colocalization, image_stats, protein_stats, ripley_k, ColocStats, ImageStats, ProteinStats, RipleyPoint};
 pub use classifier::{features, train, LogisticModel, Sample, TrainReport, FEATURES};
+pub use channels::{
+    default_settings, ChannelMode, ChannelSetting, Lut, MathChannel, MathOp,
+};
 pub use cloud::{cloud_stats, uniformity, CloudStats, Density};
 pub use demo::demo_image;
 pub use metadata::{parse_ome_slice, read_metadata, Metadata, ScaleCandidate};

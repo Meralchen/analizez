@@ -14,6 +14,40 @@ pub struct GroupStats {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct PairwiseComparison {
+    pub a: usize,
+    pub b: usize,
+    pub z: f32,
+    pub p_raw: f32,
+    pub p_adjusted: f32,
+    pub significant: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MultiComparison {
+    pub groups: Vec<GroupStats>,
+    pub kruskal_h: f32,
+    pub kruskal_df: usize,
+    pub kruskal_p: f32,
+    pub pairs: Vec<PairwiseComparison>,
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PairedComparison {
+    pub n: usize,
+    pub mean_a: f32,
+    pub mean_b: f32,
+    pub mean_diff: f32,
+    pub sd_diff: f32,
+    pub t: f32,
+    pub p: f32,
+    pub wilcoxon_w: f32,
+    pub wilcoxon_p: f32,
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Comparison {
     pub a: GroupStats,
     pub b: GroupStats,
@@ -133,6 +167,398 @@ fn normal_tail(z: f32) -> f32 {
     let d = 0.3989423 * (-x * x / 2.0).exp();
     let p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
     (p.max(0.0).min(0.5)) as f32
+}
+
+/// Kruskal-Wallis test with Dunn pairwise comparisons and Holm correction.
+/// Groups with fewer than two finite values are reported, but no test is run.
+pub fn kruskal_wallis(groups: &[Vec<f32>]) -> MultiComparison {
+    let clean: Vec<Vec<f32>> = groups
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .copied()
+                .filter(|value| value.is_finite())
+                .collect()
+        })
+        .collect();
+    let mut out = MultiComparison {
+        groups: clean.iter().map(|values| group(values)).collect(),
+        ..Default::default()
+    };
+    if clean.len() < 2 {
+        out.warning = Some("Mindestens zwei Gruppen sind nötig.".to_string());
+        return out;
+    }
+    if clean.iter().any(|group| group.len() < 2) {
+        out.warning = Some(
+            "Mindestens eine Gruppe hat weniger als zwei Werte. Der Test braucht mindestens zwei Werte pro Gruppe."
+                .to_string(),
+        );
+        return out;
+    }
+
+    let mut all: Vec<(f64, usize)> = Vec::new();
+    for (index, group) in clean.iter().enumerate() {
+        for value in group {
+            all.push((*value as f64, index));
+        }
+    }
+    all.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let n = all.len();
+    let mut ranks = vec![0f64; n];
+    let mut tie_sum = 0f64;
+    let mut start = 0usize;
+    while start < n {
+        let mut end = start + 1;
+        while end < n && (all[end].0 - all[start].0).abs() < 1e-12 {
+            end += 1;
+        }
+        let count = end - start;
+        let rank = (start + 1 + end) as f64 / 2.0;
+        for slot in ranks.iter_mut().take(end).skip(start) {
+            *slot = rank;
+        }
+        tie_sum += (count * count * count - count) as f64;
+        start = end;
+    }
+
+    let mut rank_sums = vec![0f64; clean.len()];
+    for (index, (_, group)) in all.iter().enumerate() {
+        rank_sums[*group] += ranks[index];
+    }
+    let n_f = n as f64;
+    let h_raw = 12.0 / (n_f * (n_f + 1.0))
+        * rank_sums
+            .iter()
+            .zip(clean.iter())
+            .map(|(sum, group)| sum * sum / group.len() as f64)
+            .sum::<f64>()
+        - 3.0 * (n_f + 1.0);
+    let tie_denominator = n_f * n_f * n_f - n_f;
+    let correction = if tie_denominator > 0.0 {
+        (1.0 - tie_sum / tie_denominator).max(1e-12)
+    } else {
+        1.0
+    };
+    let h = (h_raw / correction).max(0.0);
+    out.kruskal_h = h as f32;
+    out.kruskal_df = clean.len() - 1;
+    out.kruskal_p = chi_square_sf(h, out.kruskal_df) as f32;
+
+    let rank_variance = n_f * (n_f + 1.0) / 12.0 - tie_sum / (12.0 * (n_f - 1.0));
+    let mut pairs = Vec::new();
+    for a in 0..clean.len() {
+        for b in (a + 1)..clean.len() {
+            let mean_a = rank_sums[a] / clean[a].len() as f64;
+            let mean_b = rank_sums[b] / clean[b].len() as f64;
+            let se = (rank_variance * (1.0 / clean[a].len() as f64 + 1.0 / clean[b].len() as f64))
+                .sqrt();
+            let z = if se > 0.0 { (mean_a - mean_b) / se } else { 0.0 };
+            let p_raw = (2.0 * normal_tail(z.abs() as f32) as f64).min(1.0);
+            pairs.push(PairwiseComparison {
+                a,
+                b,
+                z: z as f32,
+                p_raw: p_raw as f32,
+                p_adjusted: p_raw as f32,
+                significant: false,
+            });
+        }
+    }
+    holm(&mut pairs);
+    out.pairs = pairs;
+    out
+}
+
+fn holm(pairs: &mut [PairwiseComparison]) {
+    let m = pairs.len();
+    if m == 0 {
+        return;
+    }
+    let mut order: Vec<usize> = (0..m).collect();
+    order.sort_by(|a, b| {
+        pairs[*a]
+            .p_raw
+            .partial_cmp(&pairs[*b].p_raw)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut previous = 0f32;
+    for (rank, index) in order.into_iter().enumerate() {
+        let adjusted = (pairs[index].p_raw * (m - rank) as f32).min(1.0);
+        let adjusted = adjusted.max(previous);
+        pairs[index].p_adjusted = adjusted;
+        pairs[index].significant = adjusted < 0.05;
+        previous = adjusted;
+    }
+}
+
+/// Paired t-test and Wilcoxon signed-rank test for two measurements of the same objects.
+/// Only complete, finite pairs are used. The Wilcoxon p-value uses a normal
+/// approximation with tie correction; n < 6 produces a warning.
+pub fn paired(a: &[f32], b: &[f32]) -> PairedComparison {
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for (x, y) in a.iter().zip(b.iter()) {
+        if x.is_finite() && y.is_finite() {
+            left.push(*x);
+            right.push(*y);
+        }
+    }
+    let n = left.len();
+    let mut out = PairedComparison {
+        n,
+        ..Default::default()
+    };
+    if n == 0 {
+        out.warning = Some("Keine vollständigen Wertepaare gefunden.".to_string());
+        return out;
+    }
+    out.mean_a = left.iter().sum::<f32>() / n as f32;
+    out.mean_b = right.iter().sum::<f32>() / n as f32;
+    let diffs: Vec<f32> = left
+        .iter()
+        .zip(right.iter())
+        .map(|(x, y)| x - y)
+        .collect();
+    out.mean_diff = diffs.iter().sum::<f32>() / n as f32;
+    if n >= 2 {
+        let variance = diffs
+            .iter()
+            .map(|value| {
+                let delta = *value - out.mean_diff;
+                (delta * delta) as f64
+            })
+            .sum::<f64>()
+            / (n - 1) as f64;
+        out.sd_diff = variance.sqrt() as f32;
+        let se = out.sd_diff / (n as f32).sqrt();
+        out.t = if se > 0.0 {
+            out.mean_diff / se
+        } else {
+            0.0
+        };
+        out.p = student_t_two_sided(out.t, n - 1);
+    } else {
+        out.p = 1.0;
+    }
+
+    let (w, wilcoxon_p) = wilcoxon(&diffs);
+    out.wilcoxon_w = w;
+    out.wilcoxon_p = wilcoxon_p;
+    if n < 6 {
+        out.warning = Some(
+            "Weniger als sechs Paare: Der Test ist wenig aussagekräftig. Die p-Werte sind unsicher."
+                .to_string(),
+        );
+    }
+    out
+}
+
+fn wilcoxon(diffs: &[f32]) -> (f32, f32) {
+    let nonzero: Vec<f32> = diffs
+        .iter()
+        .copied()
+        .filter(|value| *value != 0.0 && value.is_finite())
+        .collect();
+    if nonzero.is_empty() {
+        return (0.0, 1.0);
+    }
+    let mut indexed: Vec<(f32, bool)> = nonzero
+        .iter()
+        .map(|value| (value.abs(), *value > 0.0))
+        .collect();
+    indexed.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let n = indexed.len();
+    let mut ranks = vec![0f64; n];
+    let mut tie_sum = 0f64;
+    let mut start = 0usize;
+    while start < n {
+        let mut end = start + 1;
+        while end < n && (indexed[end].0 - indexed[start].0).abs() < 1e-12 {
+            end += 1;
+        }
+        let count = end - start;
+        let rank = (start + 1 + end) as f64 / 2.0;
+        for slot in ranks.iter_mut().take(end).skip(start) {
+            *slot = rank;
+        }
+        tie_sum += (count * count * count - count) as f64;
+        start = end;
+    }
+    let mut positive = 0f64;
+    for (index, (_, is_positive)) in indexed.iter().enumerate() {
+        if *is_positive {
+            positive += ranks[index];
+        }
+    }
+    let total = n as f64 * (n as f64 + 1.0) / 2.0;
+    let negative = total - positive;
+    let w = positive.min(negative);
+    let mean = n as f64 * (n as f64 + 1.0) / 4.0;
+    let variance = (n as f64 * (n as f64 + 1.0) * (2.0 * n as f64 + 1.0)) / 24.0
+        - tie_sum / 48.0;
+    let p = if variance > 0.0 {
+        let z = (positive - mean) / variance.sqrt();
+        2.0 * normal_tail(z.abs() as f32) as f64
+    } else {
+        1.0
+    };
+    (w as f32, p.min(1.0) as f32)
+}
+
+fn student_t_two_sided(t: f32, df: usize) -> f32 {
+    if !t.is_finite() || df == 0 {
+        return 1.0;
+    }
+    let t = t as f64;
+    let x = df as f64 / (df as f64 + t * t);
+    betai(df as f64 / 2.0, 0.5, x).min(1.0) as f32
+}
+
+fn chi_square_sf(x: f64, df: usize) -> f64 {
+    if !x.is_finite() || x <= 0.0 {
+        return 1.0;
+    }
+    gamma_q(df as f64 / 2.0, x / 2.0)
+}
+
+fn gamma_q(a: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 1.0;
+    }
+    if x < a + 1.0 {
+        1.0 - gamma_p_series(a, x)
+    } else {
+        gamma_q_cf(a, x)
+    }
+}
+
+fn gamma_p_series(a: f64, x: f64) -> f64 {
+    let mut ap = a;
+    let mut sum = 1.0 / a;
+    let mut del = sum;
+    for _ in 0..200 {
+        ap += 1.0;
+        del *= x / ap;
+        sum += del;
+        if del.abs() < sum.abs() * 3e-12 {
+            break;
+        }
+    }
+    sum * (-x + a * x.ln() - ln_gamma(a)).exp()
+}
+
+fn gamma_q_cf(a: f64, x: f64) -> f64 {
+    let mut b = x + 1.0 - a;
+    let mut c = 1.0 / 1e-300;
+    let mut d = 1.0 / b;
+    let mut h = d;
+    for i in 1..=200 {
+        let an = -(i as f64) * (i as f64 - a);
+        b += 2.0;
+        d = an * d + b;
+        if d.abs() < 1e-300 {
+            d = 1e-300;
+        }
+        c = b + an / c;
+        if c.abs() < 1e-300 {
+            c = 1e-300;
+        }
+        d = 1.0 / d;
+        let delta = d * c;
+        h *= delta;
+        if (delta - 1.0).abs() < 3e-12 {
+            break;
+        }
+    }
+    (-x + a * x.ln() - ln_gamma(a)).exp() * h
+}
+
+fn betai(a: f64, b: f64, x: f64) -> f64 {
+    if !(0.0..=1.0).contains(&x) {
+        return if x < 0.0 { 0.0 } else { 1.0 };
+    }
+    if x == 0.0 {
+        return 0.0;
+    }
+    if x == 1.0 {
+        return 1.0;
+    }
+    let bt = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b)
+        + a * x.ln()
+        + b * (1.0 - x).ln())
+        .exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < 1e-300 {
+        d = 1e-300;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..=200 {
+        let m = m as f64;
+        let m2 = 2.0 * m;
+        let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < 1e-300 {
+            d = 1e-300;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < 1e-300 {
+            c = 1e-300;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d;
+        if d.abs() < 1e-300 {
+            d = 1e-300;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < 1e-300 {
+            c = 1e-300;
+        }
+        d = 1.0 / d;
+        let delta = d * c;
+        h *= delta;
+        if (delta - 1.0).abs() < 3e-12 {
+            break;
+        }
+    }
+    h
+}
+
+fn ln_gamma(xx: f64) -> f64 {
+    const COF: [f64; 6] = [
+        76.18009172947146,
+        -86.50532032941677,
+        24.01409824083091,
+        -1.231739572450155,
+        0.1208650973866179e-2,
+        -0.5395239384953e-5,
+    ];
+    let x = xx;
+    let mut y = xx;
+    let mut tmp = x + 5.5;
+    tmp -= (x + 0.5) * tmp.ln();
+    let mut ser = 1.000000000190015;
+    for coefficient in COF {
+        y += 1.0;
+        ser += coefficient / y;
+    }
+    -tmp + (2.5066282746310005 * ser / x).ln()
 }
 
 fn percentile(sorted: &[f32], fraction: f32) -> f32 {
@@ -273,6 +699,52 @@ mod tests {
         assert!(result.cohen_d < -2.0);
         assert!(result.mann_whitney_p < 0.05);
         assert!(result.welch_p < 0.05);
+    }
+
+    #[test]
+    fn kruskal_wallis_finds_separated_groups_and_adjusts_pairs() {
+        let result = kruskal_wallis(&[
+            vec![1.0, 2.0, 3.0, 4.0, 5.0],
+            vec![11.0, 12.0, 13.0, 14.0, 15.0],
+            vec![21.0, 22.0, 23.0, 24.0, 25.0],
+        ]);
+        assert!(result.warning.is_none(), "{:?}", result.warning);
+        assert_eq!(result.groups.len(), 3);
+        assert_eq!(result.kruskal_df, 2);
+        assert!(result.kruskal_p < 0.01, "p={}", result.kruskal_p);
+        assert_eq!(result.pairs.len(), 3);
+        assert!(result.pairs.iter().all(|pair| pair.p_adjusted >= pair.p_raw));
+        assert!(result.pairs.iter().all(|pair| pair.p_adjusted <= 1.0));
+        assert!(result.pairs.iter().any(|pair| pair.significant));
+    }
+
+    #[test]
+    fn kruskal_wallis_warns_for_a_group_that_is_too_small() {
+        let result = kruskal_wallis(&[vec![1.0], vec![2.0, 3.0, 4.0]]);
+        assert!(result.warning.is_some());
+        assert!(result.pairs.is_empty());
+    }
+
+    #[test]
+    fn paired_t_and_wilcoxon_find_a_consistent_shift() {
+        let a = [10.0, 12.0, 14.0, 16.0, 18.0, 20.0];
+        let b = [11.0, 14.0, 15.0, 18.0, 19.0, 22.0];
+        let result = paired(&a, &b);
+        assert_eq!(result.n, 6);
+        assert!(result.warning.is_none());
+        assert!(result.p < 0.05, "t p={}", result.p);
+        assert!(result.wilcoxon_p < 0.05, "wilcoxon p={}", result.wilcoxon_p);
+        assert!(result.mean_diff < 0.0);
+        assert!(result.t < 0.0);
+    }
+
+    #[test]
+    fn paired_uses_only_complete_pairs_and_warns_when_short() {
+        let a = [1.0, 2.0, 3.0, f32::NAN, 5.0];
+        let b = [2.0, 4.0, 6.0, 8.0];
+        let result = paired(&a, &b);
+        assert_eq!(result.n, 3);
+        assert!(result.warning.is_some());
     }
 
     #[test]

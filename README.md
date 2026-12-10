@@ -33,7 +33,7 @@ schreibt Tabellen, es zählt und misst nicht vollständig.
 - nativer Windows-Client mit Rust und egui, ohne WebView und ohne Electron
 - portables Programm (`.exe`); ein Installer ist in dieser nativen Alpha noch
   nicht enthalten
-- zwei Tabs: **Analyse** und **KI**
+- drei Tabs: **Analyse**, **KI** und **Stapel-QC**
 - dieselbe Auswertung als Web-App
 - automatische Alpha-Releases und eine Update-Prüfung
 - eine Oberfläche auf Deutsch oder Englisch, ohne Fachchinesisch
@@ -64,9 +64,21 @@ Die neue App baut auf derselben Idee auf.
 - **QC:** Fokus, Belichtung, Maßstab, Objektzahl und Randobjekte pro Bild, mit
   Ampel und Zusammenfassung im PDF-Bericht.
 - **Z-Stapel:** Maximum- oder Summenprojektion und Volumenschätzung.
-- **Kanäle:** einfache Verschiebung per Kreuzkorrelation ausrichten.
-- **Statistik:** zwei Gruppen vergleichen (Mittelwert, Median, Streuung,
-  Cohen's d, Mann-Whitney, t-Test) und Boxplot als PNG.
+- **Kanäle:** Rot, Grün und Blau einzeln mit eigener Farbe (LUT) und eigenem
+  Kontrast, alle Kanäle als Composite sowie Kanalrechnung A−B und A/B als
+  Vorschau. Die Messung nutzt weiter das Originalbild. Einfache Verschiebung
+  per Kreuzkorrelation bleibt erhalten.
+- **Objekttabelle:** nach Nummer, Durchmesser, Fläche, Rundheit, Mittelwert und
+  Gruppe sortieren; nach Nummer, Größe und Gruppe filtern; Klick auf eine Zeile
+  springt zum Objekt; Mehrfachauswahl zeigt Fläche und mittleren Durchmesser.
+- **Protokolle:** Version und Prüfsumme, Warnung bei alten oder unvollständigen
+  Dateien, Vorschau der übernommenen Werte und Vorlagen für Tröpfchen, Protein
+  und Kolokalisation.
+- **Browser:** Sprachschalter Deutsch/Englisch wie in der nativen App.
+- **Statistik:** zwei oder drei Gruppen mit Kruskal-Wallis, paarweisen
+  Dunn-Vergleichen und Holm-Korrektur; Stichprobengröße je Gruppe und Hinweis,
+  wenn eine Gruppe zu klein ist. Zwei Messreihen am selben Objekt mit gepaartem
+  t-Test und Wilcoxon. Alles im PDF-Bericht und als CSV, Boxplot als PNG.
 - **Blindmodus:** Bildnamen verbergen, Gruppen als A/B führen.
 - **Wiederholbarkeit:** zweiter Lauf mit denselben Einstellungen, Prüfsumme und
   Abweichung im Bericht.
@@ -85,7 +97,10 @@ Die neue App baut auf derselben Idee auf.
   markieren. Ein kleines Modell lernt aus diesen Markierungen und filtert die
   Kandidaten. Die Markierungen lassen sich als CSV exportieren. Größere Modelle
   werden später außerhalb des Programms trainiert.
-- **Export:** Messwerte als CSV, kontrolliertes Bild als PNG
+- **Export:** Messwerte als CSV, Statistik als CSV, kontrolliertes Bild als PNG,
+  PDF-Bericht
+- **Release:** Jeder Push auf `main` baut automatisch die nächste Alpha mit
+  beiden EXEs und dem Handbuch.
 - **Alles lokal:** Die Bilder und Markierungen werden nicht hochgeladen.
 
 Das KI-Modell zählt nicht automatisch und ersetzt keine Messung. Es sortiert nur
@@ -114,16 +129,11 @@ Die App hat einen Knopf **Nach Update suchen**. Er liest das neueste
 Alpha-Release und öffnet die Release-Seite. Ein automatisches Ersetzen der EXE
 ist in dieser Alpha noch nicht eingebaut.
 
-### Geprüfte Dateien in Alpha v0.j
+### Geprüfte Dateien
 
-| Datei | Größe | SHA256 |
-| --- | ---: | --- |
-| `analizez-windows-x86_64.exe` | 10.400.768 Byte | `1c5a8ced747790e7571721c3949da03145ae0e952849cb78260b8bbfba8f4a3d` |
-| `analizez-windows-x86_64-console.exe` | 10.401.280 Byte | `4bef8bd08977708cb584de3f6d4102b36a27e72012bb4ff07429aba1a4046c0b` |
-| `analizez-handbuch.pdf` | 1.628.985 Byte | `caba855ade1b7fcf2610b425b6383034d1fc3f2f2d04a458b20efc0cbfa58574` |
-
-Die Werte stammen aus den Release-Assets. Die Windows-Dateien wurden in dieser
-Linux-Umgebung nicht gestartet.
+Die SHA256-Prüfsummen der aktuellen EXEs und des Handbuchs stehen auf der
+Release-Seite. Die Windows-Dateien werden unter Linux gebaut und dort nicht
+gestartet; der Start wird nur unter Windows geprüft.
 
 ### Browser und Android
 

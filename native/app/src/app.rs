@@ -3,12 +3,14 @@ use crate::batch::{self, BatchEvent};
 use crate::export;
 use crate::image_view::{ImageState, RoiTool};
 use crate::import;
-use crate::protocol::Protocol;
+use crate::protocol::{LoadedProtocol, Protocol, ProtocolWarning, Template};
 use crate::report;
 use crate::update::UpdateChecker;
 use analizez_core::{
+    channels::{self, ChannelMode, ChannelSetting, Lut, MathChannel, MathOp},
     colocalization, image_stats, protein_stats, Blob, Channel, CloudStats, ColocStats, Comparison,
-    ImageStats, Params, Polarity, ProteinStats, Qc, RipleyPoint, Roi,
+    ImageStats, MultiComparison, PairedComparison, Params, Polarity, ProteinStats, Qc,
+    RipleyPoint, Roi,
 };
 use eframe::egui::{self, Align, Align2, Color32, FontId, Layout, RichText, ScrollArea, Sense, Ui};
 use serde::{Deserialize, Serialize};
@@ -106,9 +108,46 @@ pub struct App {
     lang: analizez_core::Lang,
     example: Option<ExampleRun>,
     example_index: usize,
+    channel_mode: ChannelMode,
+    channel_settings: [ChannelSetting; 3],
+    math_a: MathChannel,
+    math_b: MathChannel,
+    math_op: MathOp,
+    group_c_text: String,
+    paired_mode: bool,
+    multi: Option<MultiComparison>,
+    paired_result: Option<PairedComparison>,
+    table: ObjectTableState,
+    pending_protocol: Option<LoadedProtocol>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlobSort {
+    Id,
+    Diameter,
+    Area,
+    Roundness,
+    Mean,
+    Group,
+}
+
+impl Default for BlobSort {
+    fn default() -> Self {
+        Self::Diameter
+    }
+}
+
+#[derive(Default)]
+struct ObjectTableState {
+    sort: BlobSort,
+    descending: bool,
+    query: String,
+    min_d: String,
+    max_d: String,
+    group: Option<usize>,
+    selected: Vec<usize>,
+}
+
 struct ExampleRun {
     name: String,
     index: usize,
@@ -198,6 +237,17 @@ impl App {
             lang,
             example: None,
             example_index: 0,
+            channel_mode: ChannelMode::Original,
+            channel_settings: channels::default_settings(),
+            math_a: MathChannel::Green,
+            math_b: MathChannel::Red,
+            math_op: MathOp::Subtract,
+            group_c_text: String::new(),
+            paired_mode: false,
+            multi: None,
+            paired_result: None,
+            table: ObjectTableState::default(),
+            pending_protocol: None,
         };
         app.apply_theme(&cc.egui_ctx);
         if let Some(path) = saved_path {
@@ -923,6 +973,7 @@ impl App {
                             self.run_analysis(ctx);
                         }
 
+                        self.channel_ui(ui, ctx);
                         self.protein_ui(ui);
                         self.batch_ui(ui);
                         self.protocol_ui(ui, ctx);
@@ -1203,6 +1254,7 @@ impl App {
                 image.undo_roi();
             }
         });
+        let channel_tex = image.channel_tex.clone();
         image.stage(
             ui,
             &result.blobs,
@@ -1212,6 +1264,7 @@ impl App {
             self.show_ids,
             &self.status,
             self.blind,
+            channel_tex.as_ref(),
         );
         if let Some(run) = &self.example {
             example_panel(ui, run);
@@ -1252,7 +1305,8 @@ impl App {
         } else {
             Vec::new()
         };
-        render_results(
+        let mut table_state = std::mem::take(&mut self.table);
+        let focus = render_results(
             ui,
             &result.blobs,
             &summaries,
@@ -1262,7 +1316,14 @@ impl App {
             uniformity,
             factor,
             unit,
+            &mut table_state,
         );
+        self.table = table_state;
+        if let Some(id) = focus {
+            image.selected = Some(id);
+            image.focus_request = Some(id);
+            self.zoom = self.zoom.max(160.0);
+        }
 
         let protein = self.protein.clone();
         let coloc = self.coloc.clone();
@@ -1417,8 +1478,16 @@ impl App {
                     } else {
                         None
                     };
+                    let group_labels = if parse_values(&self.group_c_text).is_empty() {
+                        vec!["A".to_string(), "B".to_string()]
+                    } else {
+                        vec!["A".to_string(), "B".to_string(), "C".to_string()]
+                    };
                     let extras = report::ReportExtras {
                         comparison,
+                        multi: self.multi.clone(),
+                        paired: self.paired_result.clone(),
+                        group_labels,
                         label_a: "A".to_string(),
                         label_b: "B".to_string(),
                         repeat,
@@ -1546,6 +1615,7 @@ impl App {
                 image.undo_roi();
             }
         });
+        let channel_tex = image.channel_tex.clone();
         image.stage(
             ui,
             &blobs,
@@ -1555,6 +1625,7 @@ impl App {
             self.show_ids,
             &self.status,
             self.blind,
+            channel_tex.as_ref(),
         );
         ui.add_space(8.0);
         ui.label(
@@ -1665,6 +1736,186 @@ impl App {
                 self.status = crate::text::error(&error);
             }
         }
+        if self.channel_mode != ChannelMode::Original {
+            self.refresh_channel(ctx);
+        }
+    }
+
+    fn channel_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.separator();
+        section_title(ui, crate::text::t("KANALANSICHT"));
+        let mut changed = false;
+        let before_settings = self.channel_settings;
+        let before_math = (self.math_a, self.math_b, self.math_op);
+        let mut mode = self.channel_mode;
+        ui.horizontal(|ui| {
+            ui.label(crate::text::t("Vorschau"));
+            egui::ComboBox::from_id_salt("channel-view-mode")
+                .selected_text(channel_mode_label(mode))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut mode, ChannelMode::Original, crate::text::t("Original"));
+                    ui.selectable_value(
+                        &mut mode,
+                        ChannelMode::Composite,
+                        crate::text::t("Alle Kanäle (LUT)"),
+                    );
+                    ui.selectable_value(
+                        &mut mode,
+                        ChannelMode::Single(Channel::Red),
+                        crate::text::t("Nur Rot"),
+                    );
+                    ui.selectable_value(
+                        &mut mode,
+                        ChannelMode::Single(Channel::Green),
+                        crate::text::t("Nur Grün"),
+                    );
+                    ui.selectable_value(
+                        &mut mode,
+                        ChannelMode::Single(Channel::Blue),
+                        crate::text::t("Nur Blau"),
+                    );
+                    ui.selectable_value(
+                        &mut mode,
+                        ChannelMode::Single(Channel::Luma),
+                        crate::text::t("Graustufen"),
+                    );
+                    ui.selectable_value(&mut mode, ChannelMode::Math, crate::text::t("Kanalrechnung"));
+                });
+        });
+        if mode != self.channel_mode {
+            self.channel_mode = mode;
+            changed = true;
+        }
+        if self.channel_mode != ChannelMode::Original {
+            for (index, channel) in [Channel::Red, Channel::Green, Channel::Blue]
+                .into_iter()
+                .enumerate()
+            {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.channel_settings[index].enabled, channel_label(&channel));
+                    egui::ComboBox::from_id_salt(format!("lut-{index}"))
+                        .selected_text(lut_label(self.channel_settings[index].lut))
+                        .show_ui(ui, |ui| {
+                            for lut in [
+                                Lut::Gray,
+                                Lut::Red,
+                                Lut::Green,
+                                Lut::Blue,
+                                Lut::Magenta,
+                                Lut::Cyan,
+                                Lut::Yellow,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.channel_settings[index].lut,
+                                        lut,
+                                        lut_label(lut),
+                                    )
+                                    .changed()
+                                {
+                                    changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("0").small().weak());
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.channel_settings[index].low, 0.0..=254.0)
+                                .show_value(false),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut self.channel_settings[index].high, 1.0..=255.0)
+                                .show_value(false),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                    ui.label(RichText::new("255").small().weak());
+                });
+            }
+        }
+        if self.channel_mode == ChannelMode::Math {
+            ui.horizontal(|ui| {
+                ui.label("A");
+                math_channel_combo(ui, "math-a", &mut self.math_a);
+                ui.label("B");
+                math_channel_combo(ui, "math-b", &mut self.math_b);
+                egui::ComboBox::from_id_salt("math-op")
+                    .selected_text(match self.math_op {
+                        MathOp::Subtract => crate::text::t("A − B"),
+                        MathOp::Ratio => crate::text::t("A / B"),
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.math_op,
+                            MathOp::Subtract,
+                            crate::text::t("A − B"),
+                        );
+                        ui.selectable_value(
+                            &mut self.math_op,
+                            MathOp::Ratio,
+                            crate::text::t("A / B"),
+                        );
+                    });
+            });
+            ui.label(
+                RichText::new(crate::text::t(
+                    "A − B: orange = A größer, blau = B größer. A / B: hell = mehr A pro B.",
+                ))
+                .small()
+                .weak(),
+            );
+        }
+        changed |= before_settings != self.channel_settings;
+        changed |= before_math != (self.math_a, self.math_b, self.math_op);
+        if changed {
+            self.refresh_channel(ctx);
+        }
+    }
+
+    fn refresh_channel(&mut self, ctx: &egui::Context) {
+        let Some(image) = &mut self.image else {
+            return;
+        };
+        if self.channel_mode == ChannelMode::Original {
+            image.channel_tex = None;
+            return;
+        }
+        let [preview_w, preview_h] = image.texture.size();
+        let source = if image.image.dimensions() == (preview_w as u32, preview_h as u32) {
+            image.image.clone()
+        } else {
+            image::imageops::resize(
+                &image.image,
+                preview_w as u32,
+                preview_h as u32,
+                image::imageops::FilterType::Triangle,
+            )
+        };
+        let rendered = channels::render(
+            &source,
+            self.channel_mode,
+            &self.channel_settings,
+            self.math_a,
+            self.math_b,
+            self.math_op,
+        );
+        image.channel_tex = Some(ctx.load_texture(
+            "channel-preview",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [rendered.width() as usize, rendered.height() as usize],
+                rendered.as_raw(),
+            ),
+            egui::TextureOptions::LINEAR,
+        ));
     }
 
     fn protein_ui(&mut self, ui: &mut Ui) {
@@ -1886,6 +2137,23 @@ impl App {
                 .small()
                 .weak(),
         );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(crate::text::t("Vorlagen:")).small().weak());
+            for (kind, label) in [
+                (Template::Droplets, crate::text::t("Tröpfchen")),
+                (Template::Protein, crate::text::t("Protein")),
+                (Template::Colocalization, crate::text::t("Kolokalisation")),
+            ] {
+                if ui.small_button(label).clicked() {
+                    let mut protocol = Protocol::template(kind);
+                    if let Some(image) = &self.image {
+                        protocol.scale_um_per_px = image.scale_file;
+                        protocol.scale_source = image.scale_source.clone();
+                    }
+                    self.apply_protocol(protocol, ctx);
+                }
+            }
+        });
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.blind, crate::text::t("Blindmodus (Name verbergen)"));
             ui.label(crate::text::t("Gruppe"));
@@ -1915,8 +2183,11 @@ impl App {
                     .add_filter(crate::text::t("Protokoll"), &["json"])
                     .pick_file()
                 {
-                    match Protocol::load(&path) {
-                        Ok(protocol) => self.apply_protocol(protocol, ctx),
+                    match Protocol::load_checked(&path) {
+                        Ok(loaded) => {
+                            self.pending_protocol = Some(loaded);
+                            self.status = crate::text::t("Protokoll geprüft. Vorschau ansehen.").to_string();
+                        }
                         Err(error) => self.status = crate::text::error(&error),
                     }
                 }
@@ -2079,68 +2350,347 @@ impl App {
             });
         }
         ui.collapsing(crate::text::t("Gruppenvergleich"), |ui| {
-            ui.label(RichText::new(crate::text::t("Werte je Gruppe, getrennt durch Komma oder Leerzeichen.")).small().weak());
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut self.paired_mode,
+                    false,
+                    crate::text::t("Unabhängig (2–3 Gruppen)"),
+                );
+                ui.selectable_value(
+                    &mut self.paired_mode,
+                    true,
+                    crate::text::t("Gepaart (2 Messreihen)"),
+                );
+            });
+            ui.label(
+                RichText::new(if self.paired_mode {
+                    crate::text::t("Wertepaare in gleicher Reihenfolge: A1/B1, A2/B2 …")
+                } else {
+                    crate::text::t("Werte je Gruppe, getrennt durch Komma, Semikolon oder Leerzeichen.")
+                })
+                .small()
+                .weak(),
+            );
             ui.add(
                 egui::TextEdit::multiline(&mut self.group_a_text)
                     .desired_rows(2)
-                    .hint_text(crate::text::t("Gruppe A")),
+                    .hint_text(if self.paired_mode {
+                        crate::text::t("Messreihe A")
+                    } else {
+                        crate::text::t("Gruppe A")
+                    }),
             );
             ui.add(
                 egui::TextEdit::multiline(&mut self.group_b_text)
                     .desired_rows(2)
-                    .hint_text(crate::text::t("Gruppe B")),
+                    .hint_text(if self.paired_mode {
+                        crate::text::t("Messreihe B")
+                    } else {
+                        crate::text::t("Gruppe B")
+                    }),
             );
+            if !self.paired_mode {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.group_c_text)
+                        .desired_rows(2)
+                        .hint_text(crate::text::t("Gruppe C (optional)")),
+                );
+            }
             if ui.button(crate::text::t("Vergleichen")).clicked() {
                 let a = parse_values(&self.group_a_text);
                 let b = parse_values(&self.group_b_text);
-                if a.len() < 2 || b.len() < 2 {
-                    self.status = crate::text::t("Bitte mindestens zwei Werte je Gruppe eingeben.").to_string();
+                if self.paired_mode {
+                    if a.is_empty() || b.is_empty() {
+                        self.status = crate::text::t(
+                            "Bitte zwei Messreihen mit Werten eingeben.",
+                        )
+                        .to_string();
+                    } else {
+                        self.paired_result = Some(analizez_core::stats::paired(&a, &b));
+                        self.multi = None;
+                        self.comparison = None;
+                        self.status = crate::text::t("Gepaarter Test berechnet.").to_string();
+                    }
                 } else {
-                    self.comparison = Some(analizez_core::compare_groups(&a, &b));
+                    let c = parse_values(&self.group_c_text);
+                    let mut groups = vec![a.clone(), b.clone()];
+                    if !c.is_empty() {
+                        groups.push(c);
+                    }
+                    self.multi = Some(analizez_core::stats::kruskal_wallis(&groups));
+                    self.paired_result = None;
+                    self.comparison = if groups.len() == 2 && groups.iter().all(|values| values.len() >= 2)
+                    {
+                        Some(analizez_core::compare_groups(&a, &b))
+                    } else {
+                        None
+                    };
+                    self.status = if groups.iter().any(|values| values.len() < 2) {
+                        crate::text::t(
+                            "Mindestens eine Gruppe ist zu klein. Der Test braucht zwei Werte pro Gruppe.",
+                        )
+                        .to_string()
+                    } else {
+                        crate::text::t("Kruskal-Wallis berechnet.").to_string()
+                    };
                 }
             }
-            if let Some(result) = &self.comparison {
+            if let Some(result) = &self.multi {
+                let labels = if parse_values(&self.group_c_text).is_empty() {
+                    vec!["A", "B"]
+                } else {
+                    vec!["A", "B", "C"]
+                };
+                for (index, group) in result.groups.iter().enumerate() {
+                    let label = labels.get(index).copied().unwrap_or("?");
+                    ui.label(
+                        RichText::new(format!(
+                            "{label}: n={} · Mittel {:.2} · Median {:.2} · SD {:.2}",
+                            group.n, group.mean, group.median, group.sd
+                        ))
+                        .small(),
+                    );
+                }
                 ui.label(
                     RichText::new(format!(
-                        "A: n={} · {:.2} ± {:.2} · Median {:.2}",
-                        result.a.n, result.a.mean, result.a.sd, result.a.median
+                        "Kruskal-Wallis: H {:.3} · df {} · p {:.4}",
+                        result.kruskal_h, result.kruskal_df, result.kruskal_p
+                    ))
+                    .small()
+                    .strong(),
+                );
+                for pair in &result.pairs {
+                    let a = labels.get(pair.a).copied().unwrap_or("?");
+                    let b = labels.get(pair.b).copied().unwrap_or("?");
+                    ui.label(
+                        RichText::new(format!(
+                            "{}–{}: z {:.2} · p roh {:.4} · p Holm {:.4}{}",
+                            a,
+                            b,
+                            pair.z,
+                            pair.p_raw,
+                            pair.p_adjusted,
+                            if pair.significant {
+                                " *"
+                            } else {
+                                ""
+                            }
+                        ))
+                        .small()
+                        .monospace(),
+                    );
+                }
+                if let Some(warning) = &result.warning {
+                    ui.colored_label(
+                        Color32::from_rgb(196, 120, 30),
+                        stats_warning(warning),
+                    );
+                }
+                ui.label(
+                    RichText::new(crate::text::t(
+                        "* = nach Holm-Korrektur p < 0,05. Die Korrektur gilt für alle Paare zusammen.",
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+            if let Some(result) = &self.paired_result {
+                ui.label(
+                    RichText::new(format!(
+                        "n = {} Paare · A {:.2} · B {:.2} · Differenz {:.2} ± {:.2}",
+                        result.n, result.mean_a, result.mean_b, result.mean_diff, result.sd_diff
                     ))
                     .small(),
                 );
                 ui.label(
                     RichText::new(format!(
-                        "B: n={} · {:.2} ± {:.2} · Median {:.2}",
-                        result.b.n, result.b.mean, result.b.sd, result.b.median
+                        "Gepaarter t-Test: t {:.3} · p {:.4} · Wilcoxon W {:.1} · p {:.4}",
+                        result.t, result.p, result.wilcoxon_w, result.wilcoxon_p
                     ))
-                    .small(),
+                    .small()
+                    .strong(),
                 );
-                ui.label(
-                    RichText::new(format!(
-                        "Cohen d {:.2} · Mann-Whitney p {:.4} · t-Test p {:.4}",
-                        result.cohen_d, result.mann_whitney_p, result.welch_p
-                    ))
-                    .small(),
-                );
-                if ui.button(crate::text::t("Boxplot als PNG")).clicked() {
+                if let Some(warning) = &result.warning {
+                    ui.colored_label(
+                        Color32::from_rgb(196, 120, 30),
+                        stats_warning(warning),
+                    );
+                }
+            }
+            if self.multi.is_some() || self.paired_result.is_some() {
+                if ui.button(crate::text::t("Statistik als CSV")).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
-                        .set_file_name("analizez_boxplot.png")
-                        .add_filter("PNG", &["png"])
+                        .set_file_name("analizez_statistik.csv")
+                        .add_filter(crate::text::t("CSV-Tabelle"), &["csv"])
                         .save_file()
                     {
                         let a = parse_values(&self.group_a_text);
                         let b = parse_values(&self.group_b_text);
-                        match analizez_core::boxplot_png(&path, &a, &b, "A", "B") {
-                            Ok(()) => self.status = tf!(
-                            "Boxplot: {}",
-                            "Box plot: {}",
-                            path.display()
-                        ),
+                        let c = parse_values(&self.group_c_text);
+                        let mut groups = vec![("A".to_string(), a.clone()), ("B".to_string(), b.clone())];
+                        if !c.is_empty() {
+                            groups.push(("C".to_string(), c));
+                        }
+                        match export::stats_csv(
+                            &path,
+                            &groups,
+                            self.multi.as_ref(),
+                            self.paired_result.as_ref(),
+                        ) {
+                            Ok(()) => {
+                                self.status = tf!(
+                                    "Gespeichert: {}",
+                                    "Saved: {}",
+                                    path.display()
+                                )
+                            }
                             Err(error) => self.status = crate::text::error(&error),
                         }
                     }
                 }
             }
+            if !self.paired_mode {
+                if let (Some(result), true) = (&self.comparison, self.multi.is_some()) {
+                    ui.label(
+                        RichText::new(format!(
+                            "Cohen d {:.2} · Mann-Whitney p {:.4} · t-Test p {:.4}",
+                            result.cohen_d, result.mann_whitney_p, result.welch_p
+                        ))
+                        .small(),
+                    );
+                    if ui.button(crate::text::t("Boxplot als PNG")).clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name("analizez_boxplot.png")
+                            .add_filter("PNG", &["png"])
+                            .save_file()
+                        {
+                            let a = parse_values(&self.group_a_text);
+                            let b = parse_values(&self.group_b_text);
+                            match analizez_core::boxplot_png(&path, &a, &b, "A", "B") {
+                                Ok(()) => {
+                                    self.status = tf!(
+                                        "Boxplot: {}",
+                                        "Box plot: {}",
+                                        path.display()
+                                    )
+                                }
+                                Err(error) => self.status = crate::text::error(&error),
+                            }
+                        }
+                    }
+                }
+            }
         });
+    }
+
+    fn protocol_preview_window(&mut self, ctx: &egui::Context) {
+        if self.pending_protocol.is_none() {
+            return;
+        }
+        let mut apply = false;
+        let mut cancel = false;
+        if let Some(pending) = &self.pending_protocol {
+            let protocol = &pending.protocol;
+            egui::Window::new(crate::text::t("Protokoll laden: Vorschau"))
+                .collapsible(false)
+                .resizable(true)
+                .default_width(520.0)
+                .show(ctx, |ui| {
+                    if pending.warnings.is_empty() {
+                        ui.label(
+                            RichText::new(crate::text::t("Protokoll ist vollständig und die Prüfsumme stimmt."))
+                                .small()
+                                .color(Color32::from_rgb(16, 150, 120)),
+                        );
+                    } else {
+                        for warning in &pending.warnings {
+                            ui.colored_label(
+                                Color32::from_rgb(196, 120, 30),
+                                protocol_warning_text(warning),
+                            );
+                        }
+                    }
+                    ui.separator();
+                    ui.label(RichText::new(crate::text::t("Übernommene Werte")).strong());
+                    egui::Grid::new("protocol-preview-grid")
+                        .num_columns(2)
+                        .striped(true)
+                        .spacing([12.0, 4.0])
+                        .show(ui, |ui| {
+                            let scale = protocol
+                                .scale_um_per_px
+                                .map(|value| format!("{value:.5} µm/px"))
+                                .unwrap_or_else(|| crate::text::t("kein Maßstab").to_string());
+                            preview_row(ui, crate::text::t("Maßstab"), &scale);
+                            preview_row(
+                                ui,
+                                crate::text::t("Schwelle"),
+                                &format!("{}", protocol.params.threshold_offset),
+                            );
+                            preview_row(
+                                ui,
+                                crate::text::t("Min. / Max."),
+                                &format!("{} / {}", protocol.params.min_d, protocol.params.max_d),
+                            );
+                            preview_row(
+                                ui,
+                                crate::text::t("Polarität"),
+                                polarity_label(&protocol.params.polarity),
+                            );
+                            preview_row(ui, crate::text::t("Kanal"), channel_label(&protocol.params.channel));
+                            preview_row(
+                                ui,
+                                crate::text::t("Protein-Kanal"),
+                                &format!(
+                                    "{} · {:.2}×",
+                                    channel_label(&protocol.protein_channel),
+                                    protocol.protein_threshold
+                                ),
+                            );
+                            preview_row(
+                                ui,
+                                "A / B",
+                                &format!(
+                                    "{} / {} · {:.0} / {:.0}",
+                                    channel_label(&protocol.coloc_channel_a),
+                                    channel_label(&protocol.coloc_channel_b),
+                                    protocol.coloc_threshold_a,
+                                    protocol.coloc_threshold_b
+                                ),
+                            );
+                            preview_row(
+                                ui,
+                                crate::text::t("Gruppe"),
+                                &format!(
+                                    "{} · {}",
+                                    protocol.group,
+                                    if protocol.blind {
+                                        crate::text::t("blind")
+                                    } else {
+                                        crate::text::t("nicht blind")
+                                    }
+                                ),
+                            );
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(crate::text::t("Übernehmen")).clicked() {
+                            apply = true;
+                        }
+                        if ui.button(crate::text::t("Abbrechen")).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+        }
+        if apply {
+            if let Some(loaded) = self.pending_protocol.take() {
+                self.apply_protocol(loaded.protocol, ctx);
+            }
+        } else if cancel {
+            self.pending_protocol = None;
+            self.status = crate::text::t("Protokoll laden abgebrochen.").to_string();
+        }
     }
 
     fn apply_protocol(&mut self, protocol: Protocol, ctx: &egui::Context) {
@@ -2178,6 +2728,8 @@ impl App {
     }
 
     fn load_path(&mut self, ctx: &egui::Context, path: &Path) {
+        self.channel_mode = ChannelMode::Original;
+        self.table = ObjectTableState::default();
         let loaded = match import::load(path, 0) {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -2237,6 +2789,8 @@ impl App {
             calib_points: Vec::new(),
             roi_drag: None,
             roi_history: Default::default(),
+            channel_tex: None,
+            focus_request: None,
         });
         self.params = params;
         self.scale_input.clear();
@@ -2297,6 +2851,8 @@ impl App {
             state.result = None;
             state.cloud = None;
             state.qc = None;
+            state.channel_tex = None;
+            state.focus_request = None;
         }
         self.protein = None;
         self.coloc = None;
@@ -2314,6 +2870,8 @@ impl App {
     }
 
     fn load_example(&mut self, ctx: &egui::Context, index: usize) {
+        self.channel_mode = ChannelMode::Original;
+        self.table = ObjectTableState::default();
         let examples = analizez_core::example::examples();
         if examples.is_empty() {
             self.status = crate::text::t("Der Beispielsatz fehlt.").to_string();
@@ -2364,6 +2922,8 @@ impl App {
             calib_points: Vec::new(),
             roi_drag: None,
             roi_history: Default::default(),
+            channel_tex: None,
+            focus_request: None,
         });
         self.example_index = index;
         self.example = Some(ExampleRun {
@@ -2396,6 +2956,8 @@ impl App {
     }
 
     fn load_demo(&mut self, ctx: &egui::Context) {
+        self.channel_mode = ChannelMode::Original;
+        self.table = ObjectTableState::default();
         let rgba = analizez_core::demo_image();
         let (width, height) = rgba.dimensions();
         let texture = ctx.load_texture(
@@ -2438,6 +3000,8 @@ impl App {
             calib_points: Vec::new(),
             roi_drag: None,
             roi_history: Default::default(),
+            channel_tex: None,
+            focus_request: None,
         });
         self.source_path = None;
         self.page = 0;
@@ -2455,6 +3019,8 @@ impl App {
     }
 
     fn clear(&mut self) {
+        self.channel_mode = ChannelMode::Original;
+        self.table = ObjectTableState::default();
         self.image = None;
         self.source_path = None;
         self.example = None;
@@ -2924,6 +3490,7 @@ impl eframe::App for App {
         }
 
         self.flat_preview_window(ctx);
+        self.protocol_preview_window(ctx);
         self.top_bar(ctx);
         match self.tab {
             Tab::Analyse => self.left_panel(ctx),
@@ -3006,6 +3573,38 @@ fn roi_kind(shape: &analizez_core::Shape) -> &'static str {
         analizez_core::Shape::Rect { .. } => crate::text::t("Rechteck"),
         analizez_core::Shape::Ellipse { .. } => crate::text::t("Ellipse"),
         analizez_core::Shape::Polygon(_) => crate::text::t("Polygon"),
+    }
+}
+
+fn preview_row(ui: &mut Ui, label: &str, value: &str) {
+    ui.label(RichText::new(label).small().weak());
+    ui.label(RichText::new(value).small().monospace());
+    ui.end_row();
+}
+
+fn protocol_warning_text(warning: &ProtocolWarning) -> String {
+    match warning {
+        ProtocolWarning::OldVersion { found, expected } => tf!(
+            "Protokoll aus Version {} statt {}. Werte prüfen.",
+            "Protocol from version {} instead of {}. Check the values.",
+            found,
+            expected
+        ),
+        ProtocolWarning::MissingFields(fields) => tf!(
+            "Fehlende Felder: {}. Es gelten die Standardwerte.",
+            "Missing fields: {}. Defaults are used.",
+            fields.join(", ")
+        ),
+        ProtocolWarning::ChecksumMissing => tf!(
+            "Das Protokoll hat keine Prüfsumme. Es kann aus einer alten Version stammen.",
+            "The protocol has no checksum. It may come from an old version."
+        )
+        .to_string(),
+        ProtocolWarning::ChecksumMismatch => tf!(
+            "Die Prüfsumme stimmt nicht. Die Datei wurde nach dem Speichern verändert.",
+            "The checksum does not match. The file changed after it was saved."
+        )
+        .to_string(),
     }
 }
 
@@ -3119,7 +3718,8 @@ fn render_results(
     uniformity: f32,
     factor: f32,
     unit: &str,
-) {
+    table_state: &mut ObjectTableState,
+) -> Option<usize> {
     let mut values: Vec<f32> = blobs.iter().map(|blob| blob.d_eq * factor).collect();
     values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
     let count = values.len();
@@ -3220,7 +3820,7 @@ fn render_results(
         cloud_panel(&mut columns[1], cloud, ripley, uniformity, factor, unit);
     });
     ui.add_space(10.0);
-    table(ui, blobs, factor, unit);
+    object_table(ui, blobs, factor, unit, table_state)
 }
 
 fn metric(ui: &mut Ui, label: &str, value: &str, unit: &str) {
@@ -3398,7 +3998,17 @@ fn cloud_panel(
     });
 }
 
-fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
+fn object_table(
+    ui: &mut Ui,
+    blobs: &[Blob],
+    factor: f32,
+    unit: &str,
+    state: &mut ObjectTableState,
+) -> Option<usize> {
+    state
+        .selected
+        .retain(|id| blobs.iter().any(|blob| blob.id == *id));
+    let mut focus = None;
     ui.group(|ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(crate::text::t("Messwerte")).strong());
@@ -3410,80 +4020,224 @@ fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
                 );
             });
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::text::t("Filter"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.query)
+                    .desired_width(90.0)
+                    .hint_text(crate::text::t("Nr. suchen")),
+            );
+            ui.label(crate::text::t("Ø von"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.min_d)
+                    .desired_width(58.0)
+                    .hint_text(unit),
+            );
+            ui.label(crate::text::t("bis"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.max_d)
+                    .desired_width(58.0)
+                    .hint_text(unit),
+            );
+            let groups: Vec<usize> = blobs
+                .iter()
+                .map(|blob| blob.group)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            egui::ComboBox::from_id_salt("blob-group-filter")
+                .selected_text(
+                    state
+                        .group
+                        .map(|group| format!("{} {group}", crate::text::t("Gruppe")))
+                        .unwrap_or_else(|| crate::text::t("alle Gruppen").to_string()),
+                )
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut state.group,
+                        None,
+                        crate::text::t("alle Gruppen"),
+                    );
+                    for group in groups {
+                        ui.selectable_value(
+                            &mut state.group,
+                            Some(group),
+                            format!("{} {group}", crate::text::t("Gruppe")),
+                        );
+                    }
+                });
+        });
+        let min = parse_number(&state.min_d) * factor;
+        let max = parse_number(&state.max_d) * factor;
+        let query = state.query.trim().to_string();
+        let mut visible: Vec<&Blob> = blobs
+            .iter()
+            .filter(|blob| {
+                (query.is_empty() || blob.id.to_string().contains(&query))
+                    && (state.group.is_none() || state.group == Some(blob.group))
+                    && (!min.is_finite() || blob.d_eq >= min)
+                    && (!max.is_finite() || blob.d_eq <= max)
+            })
+            .collect();
+        visible.sort_by(|a, b| {
+            let order = match state.sort {
+                BlobSort::Id => a.id.cmp(&b.id),
+                BlobSort::Diameter => a
+                    .d_eq
+                    .partial_cmp(&b.d_eq)
+                    .unwrap_or(Ordering::Equal),
+                BlobSort::Area => a.area.partial_cmp(&b.area).unwrap_or(Ordering::Equal),
+                BlobSort::Roundness => a
+                    .roundness
+                    .partial_cmp(&b.roundness)
+                    .unwrap_or(Ordering::Equal),
+                BlobSort::Mean => a
+                    .mean_intensity
+                    .partial_cmp(&b.mean_intensity)
+                    .unwrap_or(Ordering::Equal),
+                BlobSort::Group => a.group.cmp(&b.group).then(a.id.cmp(&b.id)),
+            };
+            if state.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+
+        if !state.selected.is_empty() {
+            let selected: Vec<&Blob> = blobs
+                .iter()
+                .filter(|blob| state.selected.contains(&blob.id))
+                .collect();
+            let count = selected.len();
+            let area: f32 = selected.iter().map(|blob| blob.area).sum::<f32>() * factor * factor;
+            let mean = if count > 0 {
+                selected.iter().map(|blob| blob.d_eq).sum::<f32>() / count as f32 * factor
+            } else {
+                0.0
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(tf!(
+                        "Auswahl: {} · Fläche {} {}² · Mittel Ø {} {}",
+                        "Selection: {} · area {} {}² · mean Ø {} {}",
+                        count,
+                        fmt_de(area, 1),
+                        unit,
+                        fmt_de(mean, 2),
+                        unit
+                    ))
+                    .small()
+                    .strong(),
+                );
+                if ui.button(crate::text::t("Auswahl aufheben")).clicked() {
+                    state.selected.clear();
+                }
+            });
+        }
+        ui.label(
+            RichText::new(tf!(
+                "{} von {} Zeilen · Spaltenkopf sortiert · Zeile anklicken springt ins Bild",
+                "{} of {} rows · click a column head to sort · click a row to jump to the object",
+                visible.len(),
+                blobs.len()
+            ))
+            .small()
+            .weak(),
+        );
         ui.add_space(4.0);
         ScrollArea::vertical()
             .max_height(300.0)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ScrollArea::horizontal().show(ui, |ui| {
-                egui::Grid::new("blob-table")
-                    .striped(true)
-                    .num_columns(11)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        for header in [
-                            crate::text::t("Nr."),
-                            "Ø",
-                            "Feret min–max",
-                            crate::text::t("Umfang"),
-                            crate::text::t("Fläche"),
-                            crate::text::t("Rundheit"),
-                            crate::text::t("Solidität"),
-                            crate::text::t("Aspekt"),
-                            crate::text::t("Mittel"),
-                            crate::text::t("Max"),
-                            crate::text::t("Gruppe"),
-                        ] {
-                            ui.strong(header);
-                        }
-                        ui.end_row();
-                        let mut sorted: Vec<&Blob> = blobs.iter().collect();
-                        sorted.sort_by(|a, b| {
-                            b.d_eq.partial_cmp(&a.d_eq).unwrap_or(Ordering::Equal)
-                        });
-                        for blob in sorted.iter().take(300) {
-                            ui.label(blob.id.to_string());
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}{} {}",
-                                    if blob.estimated { "≈ " } else { "" },
-                                    fmt_de(blob.d_eq * factor, 2),
-                                    unit
-                                ))
-                                .monospace(),
+                    egui::Grid::new("blob-table")
+                        .striped(true)
+                        .num_columns(12)
+                        .spacing([10.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.label("");
+                            sort_header(ui, state, BlobSort::Id, crate::text::t("Nr."));
+                            sort_header(ui, state, BlobSort::Diameter, "Ø");
+                            ui.strong("Feret min–max");
+                            ui.strong(crate::text::t("Umfang"));
+                            sort_header(ui, state, BlobSort::Area, crate::text::t("Fläche"));
+                            sort_header(
+                                ui,
+                                state,
+                                BlobSort::Roundness,
+                                crate::text::t("Rundheit"),
                             );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}–{} {}",
-                                    fmt_de(blob.feret_min * factor, 2),
-                                    fmt_de(blob.feret_max * factor, 2),
-                                    unit
-                                ))
-                                .monospace(),
-                            );
-                            ui.label(
-                                RichText::new(format!("{:.1} {}", blob.perimeter * factor, unit))
-                                    .monospace(),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} {}²",
-                                    fmt_de(blob.area * factor * factor, 1),
-                                    unit
-                                ))
-                                .monospace(),
-                            );
-                            ui.label(RichText::new(fmt_de(blob.roundness, 2)).monospace());
-                            ui.label(RichText::new(fmt_de(blob.solidity, 2)).monospace());
-                            ui.label(RichText::new(fmt_de(blob.aspect, 2)).monospace());
-                            ui.label(RichText::new(fmt_de(blob.mean_intensity, 1)).monospace());
-                            ui.label(RichText::new(fmt_de(blob.max_intensity, 1)).monospace());
-                            ui.label(blob.group.to_string());
+                            ui.strong(crate::text::t("Solidität"));
+                            ui.strong(crate::text::t("Aspekt"));
+                            sort_header(ui, state, BlobSort::Mean, crate::text::t("Mittel"));
+                            ui.strong(crate::text::t("Max"));
+                            sort_header(ui, state, BlobSort::Group, crate::text::t("Gruppe"));
                             ui.end_row();
-                        }
-                    });
+
+                            for blob in visible.iter().take(2000) {
+                                let mut checked = state.selected.contains(&blob.id);
+                                if ui.checkbox(&mut checked, "").changed() {
+                                    if checked {
+                                        state.selected.push(blob.id);
+                                    } else {
+                                        state.selected.retain(|id| *id != blob.id);
+                                    }
+                                }
+                                let cells = [
+                                    blob.id.to_string(),
+                                    format!(
+                                        "{}{} {}",
+                                        if blob.estimated { "≈ " } else { "" },
+                                        fmt_de(blob.d_eq * factor, 2),
+                                        unit
+                                    ),
+                                    format!(
+                                        "{}–{} {}",
+                                        fmt_de(blob.feret_min * factor, 2),
+                                        fmt_de(blob.feret_max * factor, 2),
+                                        unit
+                                    ),
+                                    format!("{:.1} {}", blob.perimeter * factor, unit),
+                                    format!(
+                                        "{} {}²",
+                                        fmt_de(blob.area * factor * factor, 1),
+                                        unit
+                                    ),
+                                    fmt_de(blob.roundness, 2),
+                                    fmt_de(blob.solidity, 2),
+                                    fmt_de(blob.aspect, 2),
+                                    fmt_de(blob.mean_intensity, 1),
+                                    fmt_de(blob.max_intensity, 1),
+                                    blob.group.to_string(),
+                                ];
+                                let mut row_clicked = false;
+                                for cell in cells {
+                                    row_clicked |= ui
+                                        .add(
+                                            egui::Label::new(RichText::new(cell).monospace())
+                                                .sense(Sense::click()),
+                                        )
+                                        .clicked();
+                                }
+                                if row_clicked {
+                                    focus = Some(blob.id);
+                                }
+                                ui.end_row();
+                            }
+                        });
                 });
             });
+        if visible.len() > 2000 {
+            ui.label(
+                RichText::new(tf!(
+                    "Nur die ersten 2000 Zeilen werden angezeigt. Filter einschränken.",
+                    "Only the first 2000 rows are shown. Narrow the filter."
+                ))
+                .small()
+                .weak(),
+            );
+        }
         ui.label(
             RichText::new(crate::text::t(
                 "≈ bedeutet: Das Kügelchen steckte in einem Klumpen. Der Durchmesser ist geschätzt.",
@@ -3492,6 +4246,26 @@ fn table(ui: &mut Ui, blobs: &[Blob], factor: f32, unit: &str) {
             .weak(),
         );
     });
+    focus
+}
+
+fn sort_header(ui: &mut Ui, state: &mut ObjectTableState, sort: BlobSort, label: &str) {
+    let arrow = if state.sort == sort {
+        if state.descending { " ↓" } else { " ↑" }
+    } else {
+        ""
+    };
+    if ui
+        .add(egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()).frame(false))
+        .clicked()
+    {
+        if state.sort == sort {
+            state.descending = !state.descending;
+        } else {
+            state.sort = sort;
+            state.descending = false;
+        }
+    }
 }
 
 fn percentile(sorted: &[f32], fraction: f32) -> f32 {
@@ -3585,6 +4359,44 @@ fn polarity_label(value: &Polarity) -> &'static str {
         Polarity::Dark => crate::text::t("Dunkle Kügelchen auf hell"),
         Polarity::Bright => crate::text::t("Helle Kügelchen auf dunkel"),
     }
+}
+
+fn channel_mode_label(mode: ChannelMode) -> &'static str {
+    match mode {
+        ChannelMode::Original => crate::text::t("Original"),
+        ChannelMode::Composite => crate::text::t("Alle Kanäle (LUT)"),
+        ChannelMode::Single(Channel::Red) => crate::text::t("Nur Rot"),
+        ChannelMode::Single(Channel::Green) => crate::text::t("Nur Grün"),
+        ChannelMode::Single(Channel::Blue) => crate::text::t("Nur Blau"),
+        ChannelMode::Single(Channel::Luma) => crate::text::t("Graustufen"),
+        ChannelMode::Math => crate::text::t("Kanalrechnung"),
+    }
+}
+
+fn lut_label(lut: Lut) -> &'static str {
+    match lut {
+        Lut::Gray => crate::text::t("Grau"),
+        Lut::Red => crate::text::t("Rot"),
+        Lut::Green => crate::text::t("Grün"),
+        Lut::Blue => crate::text::t("Blau"),
+        Lut::Magenta => crate::text::t("Magenta"),
+        Lut::Cyan => crate::text::t("Cyan"),
+        Lut::Yellow => crate::text::t("Gelb"),
+    }
+}
+
+fn math_channel_combo(ui: &mut Ui, id: &str, value: &mut MathChannel) {
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(match value {
+            MathChannel::Red => crate::text::t("Rot"),
+            MathChannel::Green => crate::text::t("Grün"),
+            MathChannel::Blue => crate::text::t("Blau"),
+        })
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, MathChannel::Red, crate::text::t("Rot"));
+            ui.selectable_value(value, MathChannel::Green, crate::text::t("Grün"));
+            ui.selectable_value(value, MathChannel::Blue, crate::text::t("Blau"));
+        });
 }
 
 fn channel_label(value: &Channel) -> &'static str {
@@ -3696,13 +4508,62 @@ mod tests {
 }
 
 fn parse_values(text: &str) -> Vec<f32> {
-    text.split(|character: char| {
-        character.is_whitespace() || character == ',' || character == ';'
-    })
-    .filter_map(|value| {
-        let value = value.trim().replace(',', ".");
-        value.parse::<f32>().ok().filter(|value| value.is_finite())
-    })
-    .collect()
+    let mut values = Vec::new();
+    for raw in text
+        .replace(';', " ")
+        .split_whitespace()
+        .map(|value| value.trim_matches(','))
+    {
+        if raw.is_empty() {
+            continue;
+        }
+        let comma_count = raw.matches(',').count();
+        let parts: Vec<String> = if comma_count == 1 {
+            let (left, right) = raw.split_once(',').unwrap_or((raw, ""));
+            if !left.is_empty() && !right.is_empty() && right.len() <= 3 {
+                vec![format!("{left}.{right}")]
+            } else {
+                vec![left.to_string(), right.to_string()]
+            }
+        } else if comma_count > 1 {
+            raw.split(',').map(str::to_string).collect()
+        } else {
+            vec![raw.to_string()]
+        };
+        for part in parts {
+            if let Ok(value) = part.trim().parse::<f32>() {
+                if value.is_finite() {
+                    values.push(value);
+                }
+            }
+        }
+    }
+    values
+}
+
+fn stats_warning(text: &str) -> String {
+    match text {
+        "Mindestens zwei Gruppen sind nötig." => {
+            tf!("Mindestens zwei Gruppen sind nötig.", "At least two groups are needed.").to_string()
+        }
+        "Mindestens eine Gruppe hat weniger als zwei Werte. Der Test braucht mindestens zwei Werte pro Gruppe." => {
+            tf!(
+                "Mindestens eine Gruppe hat weniger als zwei Werte. Der Test braucht mindestens zwei Werte pro Gruppe.",
+                "At least one group has fewer than two values. The test needs at least two values per group."
+            )
+            .to_string()
+        }
+        "Keine vollständigen Wertepaare gefunden." => {
+            tf!("Keine vollständigen Wertepaare gefunden.", "No complete pairs found.").to_string()
+        }
+        "Weniger als sechs Paare: Der Test ist wenig aussagekräftig. Die p-Werte sind unsicher." => {
+            tf!(
+                "Weniger als sechs Paare: Der Test ist wenig aussagekräftig. Die p-Werte sind unsicher.",
+                "Fewer than six pairs: the test has little power. The p-values are uncertain."
+            )
+            .to_string()
+        }
+        other => other.to_string(),
+    }
 }
 

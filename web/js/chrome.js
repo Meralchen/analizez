@@ -10,6 +10,9 @@
 
   if (versionTag) versionTag.textContent = `Alpha v${version}`;
 
+  const tr = (key) =>
+    window.AnalizezI18n ? window.AnalizezI18n.t(key) : key;
+
   function apply(theme) {
     const dark = theme === 'dark';
     root.dataset.theme = dark ? 'dark' : 'light';
@@ -17,7 +20,7 @@
     if (meta) meta.content = dark ? '#0e1110' : '#f2f0e9';
     if (toggle) {
       toggle.textContent = dark ? '☀' : '☾';
-      toggle.title = dark ? 'Helles Design' : 'Dunkles Design';
+      toggle.title = dark ? tr('theme.light') : tr('theme.dark');
       toggle.setAttribute('aria-label', toggle.title);
       toggle.setAttribute('aria-pressed', String(dark));
     }
@@ -30,6 +33,10 @@
     // A blocked storage must not stop the app.
   }
   apply(saved === 'dark' ? 'dark' : 'light');
+
+  window.addEventListener('analizez-language-changed', () => {
+    apply(root.dataset.theme === 'dark' ? 'dark' : 'light');
+  });
 
   if (toggle) {
     toggle.addEventListener('click', () => {

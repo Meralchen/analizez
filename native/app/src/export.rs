@@ -1,4 +1,4 @@
-use analizez_core::{Blob, ImageStats};
+use analizez_core::{Blob, ImageStats, MultiComparison, PairedComparison};
 use image::{Rgba, RgbaImage};
 use std::path::Path;
 
@@ -95,6 +95,92 @@ pub fn prism_csv(
     std::fs::write(path, out).map_err(|error| format!("Speichern fehlgeschlagen: {error}"))
 }
 
+/// Statistics for independent groups (Kruskal-Wallis/Dunn/Holm) and for a
+/// paired two-series test. All sections are in one file.
+pub fn stats_csv(
+    path: &Path,
+    groups: &[(String, Vec<f32>)],
+    multi: Option<&MultiComparison>,
+    paired: Option<&PairedComparison>,
+) -> Result<(), String> {
+    let en = crate::text::lang() == crate::text::Lang::En;
+    let mut out = String::new();
+    out.push('\u{FEFF}');
+    if en {
+        out.push_str("Groups\r\nGroup;n;Mean;Median;SD\r\n");
+    } else {
+        out.push_str("Gruppen\r\nGruppe;n;Mittelwert;Median;SD\r\n");
+    }
+    for (label, values) in groups {
+        let stats = analizez_core::stats::group(values);
+        out.push_str(&format!(
+            "{};{};{};{};{}\r\n",
+            csv_text(label),
+            stats.n,
+            fmt_num(stats.mean, 3),
+            fmt_num(stats.median, 3),
+            fmt_num(stats.sd, 3)
+        ));
+    }
+    if let Some(result) = multi {
+        out.push_str("\r\n");
+        if en {
+            out.push_str("Kruskal-Wallis\r\nH;df;p\r\n");
+        } else {
+            out.push_str("Kruskal-Wallis\r\nH;df;p\r\n");
+        }
+        out.push_str(&format!(
+            "{};{};{}\r\n",
+            fmt_num(result.kruskal_h, 4),
+            result.kruskal_df,
+            fmt_num(result.kruskal_p, 5)
+        ));
+        if en {
+            out.push_str("\r\nPairwise (Dunn, Holm adjusted)\r\nPair;z;p_raw;p_Holm;significant\r\n");
+        } else {
+            out.push_str("\r\nPaarweise (Dunn, Holm-korrigiert)\r\nPaar;z;p_roh;p_Holm;signifikant\r\n");
+        }
+        for pair in &result.pairs {
+            out.push_str(&format!(
+                "{}-{};{};{};{};{}\r\n",
+                pair.a + 1,
+                pair.b + 1,
+                fmt_num(pair.z, 3),
+                fmt_num(pair.p_raw, 5),
+                fmt_num(pair.p_adjusted, 5),
+                if pair.significant { 1 } else { 0 }
+            ));
+        }
+        if let Some(warning) = &result.warning {
+            out.push_str(&format!("{}\r\n", csv_text(warning)));
+        }
+    }
+    if let Some(result) = paired {
+        out.push_str("\r\n");
+        if en {
+            out.push_str("Paired test\r\nn;Mean_A;Mean_B;Mean_difference;SD_difference;t;p;Wilcoxon_W;p_Wilcoxon\r\n");
+        } else {
+            out.push_str("Gepaarter Test\r\nn;Mittel_A;Mittel_B;Differenz;SD_Differenz;t;p;Wilcoxon_W;p_Wilcoxon\r\n");
+        }
+        out.push_str(&format!(
+            "{};{};{};{};{};{};{};{};{}\r\n",
+            result.n,
+            fmt_num(result.mean_a, 3),
+            fmt_num(result.mean_b, 3),
+            fmt_num(result.mean_diff, 3),
+            fmt_num(result.sd_diff, 3),
+            fmt_num(result.t, 3),
+            fmt_num(result.p, 5),
+            fmt_num(result.wilcoxon_w, 2),
+            fmt_num(result.wilcoxon_p, 5)
+        ));
+        if let Some(warning) = &result.warning {
+            out.push_str(&format!("{}\r\n", csv_text(warning)));
+        }
+    }
+    std::fs::write(path, out).map_err(|error| format!("Speichern fehlgeschlagen: {error}"))
+}
+
 pub fn summary_csv(
     path: &Path,
     image_name: &str,
@@ -187,6 +273,28 @@ mod tests {
             estimated: false,
             group: 0,
         }
+    }
+
+    #[test]
+    fn stats_csv_has_kruskal_and_pairwise_rows() {
+        let path = std::env::temp_dir().join(format!(
+            "analizez-stats-{}.csv",
+            std::process::id()
+        ));
+        let groups = vec![
+            ("A".to_string(), vec![1.0, 2.0, 3.0]),
+            ("B".to_string(), vec![4.0, 5.0, 6.0]),
+            ("C".to_string(), vec![7.0, 8.0, 9.0]),
+        ];
+        let result = analizez_core::stats::kruskal_wallis(
+            &groups.iter().map(|(_, values)| values.clone()).collect::<Vec<_>>(),
+        );
+        stats_csv(&path, &groups, Some(&result), None).expect("stats csv");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("Kruskal-Wallis"));
+        assert!(text.contains("p_Holm") || text.contains("p Holm"));
+        assert!(text.contains("1-2"));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

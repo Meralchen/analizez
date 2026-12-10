@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="analizez misst Fettkugeln und Partikel in Mikroskopbildern. Lokal, ohne Cloud.">
-  <title>analizez · Fettkugeln messen</title>
+  <meta name="description" data-i18n-content="page.description" content="analizez misst Fettkugeln und Partikel in Mikroskopbildern. Lokal, ohne Cloud.">
+  <title data-i18n="page.title">analizez · Fettkugeln messen</title>
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.json">
@@ -26,142 +26,146 @@
       <img class="brand-logo" id="brandLogo" src="logo-light.svg" alt="analizez Logo" width="42" height="42">
       <div>
         <h1>analizez</h1>
-        <p>Fettkugeln und Partikel in Mikroskopbildern messen</p>
+        <p data-i18n="brand.subtitle">Fettkugeln und Partikel in Mikroskopbildern messen</p>
       </div>
     </div>
     <div class="topbar-actions">
+      <div class="lang-switch" id="langSwitch" role="group" data-i18n-aria-label="lang.label" aria-label="Sprache">
+        <button type="button" data-lang="de" aria-pressed="true">DE</button>
+        <button type="button" data-lang="en" aria-pressed="false">EN</button>
+      </div>
       <span class="tag version-tag" id="versionTag">Alpha v0.a</span>
-      <button class="btn ghost icon-btn" id="themeToggle" type="button" aria-label="Dunkles Design" title="Dunkles Design" aria-pressed="false">☾</button>
-      <a class="btn ghost app-link" href="https://github.com/Meralchen/analizez/releases/latest" target="_blank" rel="noopener">Windows-App ↓</a>
-      <button class="btn ghost" id="exportPng" disabled>Bild als PNG</button>
-      <button class="btn ghost" id="exportCsv" disabled>Messwerte als CSV</button>
+      <button class="btn ghost icon-btn" id="themeToggle" type="button" aria-label="Dunkles Design" title="Dunkles Design" aria-pressed="false" data-i18n-title="theme.dark" data-i18n-aria-label="theme.dark">☾</button>
+      <a class="btn ghost app-link" href="https://github.com/Meralchen/analizez/releases/latest" target="_blank" rel="noopener" data-i18n="nav.windows">Windows-App ↓</a>
+      <button class="btn ghost" id="exportPng" disabled data-i18n="action.exportPng">Bild als PNG</button>
+      <button class="btn ghost" id="exportCsv" disabled data-i18n="action.exportCsv">Messwerte als CSV</button>
     </div>
   </header>
 
   <main class="layout">
     <aside class="sidebar">
       <section class="card block">
-        <div class="block-head"><h2>Bild</h2></div>
+        <div class="block-head"><h2 data-i18n="section.image">Bild</h2></div>
         <label class="file-drop" id="dropzone" for="fileInput">
           <input type="file" id="fileInput" accept="image/*,.tif,.tiff" hidden>
           <span class="file-drop-icon" aria-hidden="true">◎</span>
-          <span class="file-drop-title">Bild hier ablegen</span>
-          <span class="file-drop-sub">JPEG, PNG oder WebP · Klick zum Auswählen</span>
+          <span class="file-drop-title" data-i18n="drop.title">Bild hier ablegen</span>
+          <span class="file-drop-sub" data-i18n="drop.sub">JPEG, PNG oder WebP · Klick zum Auswählen</span>
         </label>
         <div class="file-row">
-          <button class="btn ghost small" id="demoBtn">Beispielbild laden</button>
-          <button class="btn ghost small" id="clearBtn">Zurücksetzen</button>
+          <button class="btn ghost small" id="demoBtn" data-i18n="action.demoImage">Beispielbild laden</button>
+          <button class="btn ghost small" id="clearBtn" data-i18n="action.reset">Zurücksetzen</button>
         </div>
       </section>
 
       <section class="card block">
         <div class="block-head">
-          <h2>Maßstab</h2>
-          <span class="tag" id="scaleSource">kein Maßstab</span>
+          <h2 data-i18n="section.scale">Maßstab</h2>
+          <span class="tag" id="scaleSource" data-i18n="scale.none">kein Maßstab</span>
         </div>
-        <p class="hint" id="scaleHelp">Ohne Maßstab rechnet das Programm in Pixeln.</p>
+        <p class="hint" id="scaleHelp" data-i18n="scale.help.none">Ohne Maßstab rechnet das Programm in Pixeln.</p>
         <div class="field-inline">
-          <label for="scaleInput">µm pro Pixel</label>
+          <label for="scaleInput" data-i18n="scale.umPerPx">µm pro Pixel</label>
           <input id="scaleInput" type="text" inputmode="decimal" placeholder="z. B. 0,45" autocomplete="off">
         </div>
         <div class="file-row">
-          <button class="btn small" id="scaleApply">Übernehmen</button>
-          <button class="btn ghost small" id="calibrateBtn">Maßstab zeichnen</button>
+          <button class="btn small" id="scaleApply" data-i18n="action.apply">Übernehmen</button>
+          <button class="btn ghost small" id="calibrateBtn" data-i18n="action.drawScale">Maßstab zeichnen</button>
         </div>
         <div class="calib-panel" id="calibPanel" hidden>
-          <p class="hint">Zwei Punkte auf einer bekannten Strecke setzen.</p>
+          <p class="hint" data-i18n="calib.help">Zwei Punkte auf einer bekannten Strecke setzen.</p>
           <p class="calib-readout" id="calibReadout"></p>
           <div class="field-inline">
-            <label for="calibLength">Strecke in µm</label>
+            <label for="calibLength" data-i18n="calib.length">Strecke in µm</label>
             <input id="calibLength" type="text" inputmode="decimal" placeholder="z. B. 50" autocomplete="off">
           </div>
           <div class="file-row">
-            <button class="btn small" id="calibApply">Maßstab setzen</button>
-            <button class="btn ghost small" id="calibCancel">Abbruch</button>
+            <button class="btn small" id="calibApply" data-i18n="action.setScale">Maßstab setzen</button>
+            <button class="btn ghost small" id="calibCancel" data-i18n="action.cancel">Abbruch</button>
           </div>
         </div>
         <details class="meta" id="metaBox">
-          <summary>Bilddetails <span id="metaCount"></span></summary>
-          <div class="meta-rows" id="metaRows"><p class="hint">Noch kein Bild geladen.</p></div>
+          <summary><span data-i18n="meta.summary">Bilddetails</span> <span id="metaCount"></span></summary>
+          <div class="meta-rows" id="metaRows"><p class="hint" data-i18n="meta.none">Noch kein Bild geladen.</p></div>
           <div id="scaleHints"></div>
         </details>
       </section>
 
       <section class="card block">
         <div class="block-head">
-          <h2>Erkennung</h2>
-          <button class="linkish" id="resetParams" type="button">Standard</button>
+          <h2 data-i18n="section.detection">Erkennung</h2>
+          <button class="linkish" id="resetParams" type="button" data-i18n="action.defaults">Standard</button>
         </div>
         <label class="field">
-          <span>Kontrast</span>
+          <span data-i18n="detection.contrast">Kontrast</span>
           <select id="polarity">
-            <option value="auto">Automatisch</option>
-            <option value="dark">Dunkle Kügelchen auf hell</option>
-            <option value="bright">Helle Kügelchen auf dunkel</option>
+            <option value="auto" data-i18n="polarity.auto">Automatisch</option>
+            <option value="dark" data-i18n="polarity.dark">Dunkle Kügelchen auf hell</option>
+            <option value="bright" data-i18n="polarity.bright">Helle Kügelchen auf dunkel</option>
           </select>
         </label>
         <label class="field">
-          <span>Schwelle <output id="thresholdVal">0</output></span>
+          <span><span data-i18n="detection.threshold">Schwelle</span> <output id="thresholdVal">0</output></span>
           <input id="threshold" type="range" min="-40" max="40" step="1" value="0">
         </label>
         <div class="grid2">
           <label class="field">
-            <span>Min. Größe (<b class="unit">px</b>)</span>
+            <span><span data-i18n="detection.minSize">Min. Größe</span> (<b class="unit">px</b>)</span>
             <input id="minSize" type="text" inputmode="decimal" value="4" autocomplete="off">
           </label>
           <label class="field">
-            <span>Max. Größe (<b class="unit">px</b>)</span>
-            <input id="maxSize" type="text" inputmode="decimal" placeholder="unbegrenzt" autocomplete="off">
+            <span><span data-i18n="detection.maxSize">Max. Größe</span> (<b class="unit">px</b>)</span>
+            <input id="maxSize" type="text" inputmode="decimal" placeholder="unbegrenzt" data-i18n-placeholder="detection.unlimited" autocomplete="off">
           </label>
         </div>
         <label class="field">
-          <span>Rundheit min. <output id="roundVal">0,55</output></span>
+          <span><span data-i18n="detection.roundness">Rundheit min.</span> <output id="roundVal">0,55</output></span>
           <input id="minRound" type="range" min="0" max="0.95" step="0.01" value="0.55">
         </label>
-        <label class="check"><input id="split" type="checkbox" checked> Zusammenklebende Kügelchen trennen</label>
-        <label class="check"><input id="flatten" type="checkbox" checked> Unruhigen Hintergrund ausgleichen</label>
-        <label class="check"><input id="excludeBorder" type="checkbox" checked> Angeschnittene Kügelchen am Rand auslassen</label>
+        <label class="check"><input id="split" type="checkbox" checked> <span data-i18n="detection.split">Zusammenklebende Kügelchen trennen</span></label>
+        <label class="check"><input id="flatten" type="checkbox" checked> <span data-i18n="detection.flatten">Unruhigen Hintergrund ausgleichen</span></label>
+        <label class="check"><input id="excludeBorder" type="checkbox" checked> <span data-i18n="detection.border">Angeschnittene Kügelchen am Rand auslassen</span></label>
       </section>
 
       <section class="card block">
-        <div class="block-head"><h2>Ansicht</h2></div>
-        <label class="check"><input id="showMask" type="checkbox" checked> Schwellenfläche (gelb)</label>
-        <label class="check"><input id="showCloud" type="checkbox" checked> Wolkenkarte (blau)</label>
-        <label class="check"><input id="showIds" type="checkbox"> Nummern anzeigen</label>
+        <div class="block-head"><h2 data-i18n="section.view">Ansicht</h2></div>
+        <label class="check"><input id="showMask" type="checkbox" checked> <span data-i18n="view.mask">Schwellenfläche (gelb)</span></label>
+        <label class="check"><input id="showCloud" type="checkbox" checked> <span data-i18n="view.cloud">Wolkenkarte (blau)</span></label>
+        <label class="check"><input id="showIds" type="checkbox"> <span data-i18n="view.ids">Nummern anzeigen</span></label>
         <div class="field">
-          <span>Zoom <output id="zoomVal">100 %</output></span>
+          <span><span data-i18n="view.zoom">Zoom</span> <output id="zoomVal">100 %</output></span>
           <input id="zoom" type="range" min="100" max="400" step="10" value="100">
         </div>
       </section>
 
       <section class="card block" id="appCard" hidden>
-        <div class="block-head"><h2>App</h2><span class="tag" id="appVersion">–</span></div>
+        <div class="block-head"><h2 data-i18n="section.app">App</h2><span class="tag" id="appVersion">–</span></div>
         <p class="hint" id="appStatus">Windows-App erkannt.</p>
-        <button class="btn ghost small" id="updateCheck">Nach Update suchen</button>
+        <button class="btn ghost small" id="updateCheck" data-i18n="app.check">Nach Update suchen</button>
       </section>
     </aside>
 
     <section class="workspace">
       <div class="update-banner" id="updateBanner" hidden>
         <div class="update-text">
-          <strong>Neue Version verfügbar</strong>
+          <strong data-i18n="update.title">Neue Version verfügbar</strong>
           <span id="updateText"></span>
         </div>
         <div class="update-actions">
-          <button class="btn small" id="updateInstall">Jetzt installieren</button>
-          <button class="btn ghost small" id="updateLater">Später</button>
+          <button class="btn small" id="updateInstall" data-i18n="update.install">Jetzt installieren</button>
+          <button class="btn ghost small" id="updateLater" data-i18n="action.later">Später</button>
         </div>
       </div>
       <div class="stage-card">
         <div class="stage-head">
           <div class="stage-title">
             <span class="dot" id="stageDot"></span>
-            <strong id="stageName">Kein Bild</strong>
+            <strong id="stageName" data-i18n="stage.noImage">Kein Bild</strong>
             <span class="stage-meta" id="stageMeta">–</span>
           </div>
           <div class="stage-actions">
-            <button class="btn ghost small" id="zoomOut" title="Verkleinern">−</button>
-            <button class="btn ghost small" id="zoomIn" title="Vergrößern">+</button>
+            <button class="btn ghost small" id="zoomOut" title="Verkleinern" data-i18n-title="stage.zoomOut">−</button>
+            <button class="btn ghost small" id="zoomIn" title="Vergrößern" data-i18n-title="stage.zoomIn">+</button>
           </div>
         </div>
         <div class="stage-scroll" id="stageScroll">
@@ -169,41 +173,41 @@
             <canvas id="stage" width="16" height="16" hidden></canvas>
             <div class="empty" id="emptyState">
               <div class="empty-mark" aria-hidden="true">◎</div>
-              <h2>Mikroskopbild hier ablegen</h2>
-              <p>Das Programm findet runde Kügelchen, misst sie und zeigt die Wolkenstruktur.</p>
+              <h2 data-i18n="stage.emptyTitle">Mikroskopbild hier ablegen</h2>
+              <p data-i18n="stage.emptyText">Das Programm findet runde Kügelchen, misst sie und zeigt die Wolkenstruktur.</p>
               <div class="empty-actions">
-                <button class="btn" id="pickBtn">Bild wählen</button>
-                <button class="btn ghost" id="emptyDemo">Beispiel ansehen</button>
+                <button class="btn" id="pickBtn" data-i18n="action.pick">Bild wählen</button>
+                <button class="btn ghost" id="emptyDemo" data-i18n="action.viewDemo">Beispiel ansehen</button>
               </div>
-              <p class="empty-note">JPEG, PNG oder WebP · bleibt lokal im Browser</p>
+              <p class="empty-note" data-i18n="stage.emptyNote">JPEG, PNG oder WebP · bleibt lokal im Browser</p>
             </div>
           </div>
           <div class="tooltip" id="tooltip" hidden></div>
         </div>
         <div class="stage-foot">
-          <span id="stageHint">Bild laden, um zu starten.</span>
+          <span id="stageHint" data-i18n="stage.start">Bild laden, um zu starten.</span>
           <span class="legend">
-            <span class="lg"><i class="sw sw-mask"></i>Fläche</span>
-            <span class="lg"><i class="sw sw-ring"></i>Kügelchen</span>
-            <span class="lg"><i class="sw sw-cloud"></i>Wolke</span>
+            <span class="lg"><i class="sw sw-mask"></i><span data-i18n="legend.area">Fläche</span></span>
+            <span class="lg"><i class="sw sw-ring"></i><span data-i18n="legend.droplet">Kügelchen</span></span>
+            <span class="lg"><i class="sw sw-cloud"></i><span data-i18n="legend.cloud">Wolke</span></span>
           </span>
         </div>
       </div>
 
       <section class="results" id="results" hidden>
         <div class="metrics">
-          <div class="metric"><span>Kügelchen</span><strong id="mCount">–</strong></div>
-          <div class="metric"><span>Ø Durchmesser</span><strong id="mMean">–</strong></div>
-          <div class="metric"><span>Median</span><strong id="mMedian">–</strong></div>
+          <div class="metric"><span data-i18n="metric.count">Kügelchen</span><strong id="mCount">–</strong></div>
+          <div class="metric"><span data-i18n="metric.mean">Ø Durchmesser</span><strong id="mMean">–</strong></div>
+          <div class="metric"><span data-i18n="metric.median">Median</span><strong id="mMedian">–</strong></div>
           <div class="metric"><span>D10</span><strong id="mD10">–</strong></div>
           <div class="metric"><span>D90</span><strong id="mD90">–</strong></div>
-          <div class="metric"><span>Bedeckung</span><strong id="mCover">–</strong></div>
+          <div class="metric"><span data-i18n="metric.coverage">Bedeckung</span><strong id="mCover">–</strong></div>
         </div>
 
         <div class="split">
           <div class="card block">
             <div class="block-head">
-              <h2>Größenverteilung</h2>
+              <h2 data-i18n="results.histogram">Größenverteilung</h2>
               <span class="tag" id="histUnit">px</span>
             </div>
             <div class="hist" id="histogram"></div>
@@ -211,14 +215,14 @@
           </div>
           <div class="card block">
             <div class="block-head">
-              <h2>Wolkenstruktur</h2>
+              <h2 data-i18n="results.cloud">Wolkenstruktur</h2>
               <span class="tag" id="cloudTag">–</span>
             </div>
             <div class="cloud-grid">
               <div><span>Clark-Evans (R)</span><strong id="cR">–</strong></div>
-              <div><span>Gruppen</span><strong id="cClusters">–</strong></div>
-              <div><span>Größte Gruppe</span><strong id="cShare">–</strong></div>
-              <div><span>Streuung 8×8</span><strong id="cUniform">–</strong></div>
+              <div><span data-i18n="cloud.groups">Gruppen</span><strong id="cClusters">–</strong></div>
+              <div><span data-i18n="cloud.largest">Größte Gruppe</span><strong id="cShare">–</strong></div>
+              <div><span data-i18n="cloud.spread">Streuung 8×8</span><strong id="cUniform">–</strong></div>
             </div>
             <p class="hint" id="cloudNote"></p>
           </div>
@@ -226,22 +230,22 @@
 
         <div class="card block table-card">
           <div class="block-head">
-            <h2>Messwerte</h2>
+            <h2 data-i18n="table.title">Messwerte</h2>
             <span class="tag" id="tableNote"></span>
           </div>
           <div class="table-wrap">
             <table id="blobTable">
               <thead>
-                <tr><th>Nr.</th><th>Durchmesser</th><th>Fläche</th><th>Rundheit</th><th>Gruppe</th></tr>
+                <tr><th data-i18n="table.no">Nr.</th><th data-i18n="table.diameter">Durchmesser</th><th data-i18n="table.area">Fläche</th><th data-i18n="table.roundness">Rundheit</th><th data-i18n="table.group">Gruppe</th></tr>
               </thead>
               <tbody id="blobBody"></tbody>
             </table>
           </div>
-          <p class="hint table-hint">≈ bedeutet: Das Kügelchen steckte in einem Klumpen. Der Durchmesser ist geschätzt.</p>
+          <p class="hint table-hint" data-i18n="table.hint">≈ bedeutet: Das Kügelchen steckte in einem Klumpen. Der Durchmesser ist geschätzt.</p>
         </div>
       </section>
 
-      <p class="note">
+      <p class="note" data-i18n="note">
         analizez ist aus dem Fiji-Makro meiner Schwester entstanden. Ein Lichtmikroskop zeigt Fetttröpfchen und
         Partikel, keine einzelnen Moleküle. „Wolkenstruktur“ heißt hier: wie die Kügelchen gruppiert sind.
         Alle Berechnungen laufen auf diesem Gerät, die Bilder bleiben lokal.
@@ -249,8 +253,9 @@
     </section>
   </main>
 
-  <noscript>Dieses Programm braucht JavaScript.</noscript>
+  <noscript data-i18n="noscript">Dieses Programm braucht JavaScript.</noscript>
   <script src="js/version.js"></script>
+  <script src="js/i18n.js"></script>
   <script src="js/chrome.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>

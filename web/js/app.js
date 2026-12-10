@@ -4,7 +4,10 @@ import { parseImageMetadata } from './metadata.js';
 import { createDemoImage } from './demo.js';
 
 const $ = (id) => document.getElementById(id);
-const nf = new Intl.NumberFormat('de-DE');
+const i18n = window.AnalizezI18n;
+const t = (key, vars) => i18n.t(key, vars);
+const language = () => i18n.lang;
+let nf = new Intl.NumberFormat(language() === 'en' ? 'en-US' : 'de-DE');
 const formatters = new Map();
 const tauri = window.__TAURI__ && window.__TAURI__.core ? window.__TAURI__.core : null;
 let pendingUpdate = null;
@@ -36,18 +39,100 @@ const state = {
   calib: { active: false, points: [] },
   display: { showMask: true, showCloud: true, showIds: false, zoom: 1 },
   timer: 0,
+  hint: { key: 'stage.start', vars: null },
+  calibReadout: { key: null, vars: null },
+  appStatus: { key: 'app.detected', vars: null },
+  updateText: { key: null, vars: null },
+  isDemo: false,
 };
 
 init();
 
 function init() {
   bindEvents();
+  window.addEventListener('analizez-language-changed', refreshLanguage);
   syncParamsToUi();
   updateScaleUi();
+  updateStageText();
+  renderHint();
   applyZoom();
   renderMetadata(null);
   drawStage();
   initDesktop();
+}
+
+function refreshLanguage() {
+  nf = new Intl.NumberFormat(language() === 'en' ? 'en-US' : 'de-DE');
+  formatters.clear();
+  syncParamsToUi();
+  updateScaleUi();
+  renderMetadata(state.meta);
+  updateStageText();
+  renderHint();
+  applyCalibReadout();
+  applyAppStatus();
+  applyUpdateText();
+  if (state.result) {
+    renderStats(
+      state.result,
+      state.imageCanvas ? state.imageCanvas.width : 0,
+      state.imageCanvas ? state.imageCanvas.height : 0
+    );
+  }
+  drawStage();
+}
+
+function updateStageText() {
+  if (!state.imageCanvas) {
+    $('stageName').textContent = t('stage.noImage');
+    $('stageMeta').textContent = '–';
+    return;
+  }
+  $('stageName').textContent = state.isDemo ? t('stage.demoName') : state.fileName;
+  const suffix = state.isDemo ? ` ${t('stage.exampleSuffix')}` : '';
+  $('stageMeta').textContent = `${nf.format(state.fileW)} × ${nf.format(state.fileH)} px${suffix}`;
+}
+
+function setCalibReadout(key, vars) {
+  state.calibReadout = { key, vars: vars || null };
+  applyCalibReadout();
+}
+
+function applyCalibReadout() {
+  const node = $('calibReadout');
+  if (!node || !state.calibReadout.key) return;
+  node.textContent = t(state.calibReadout.key, state.calibReadout.vars);
+}
+
+function setHintKey(key, vars) {
+  state.hint = { key, vars: vars || null };
+  renderHint();
+}
+
+function renderHint() {
+  if (!state.hint.key) return;
+  $('stageHint').textContent = t(state.hint.key, state.hint.vars);
+}
+
+function setAppStatus(key, vars) {
+  state.appStatus = { key, vars: vars || null };
+  applyAppStatus();
+}
+
+function applyAppStatus() {
+  const node = $('appStatus');
+  if (!node || !state.appStatus.key) return;
+  node.textContent = t(state.appStatus.key, state.appStatus.vars);
+}
+
+function setUpdateText(key, vars) {
+  state.updateText = { key, vars: vars || null };
+  applyUpdateText();
+}
+
+function applyUpdateText() {
+  if (!state.updateText.key) return;
+  $('updateText').textContent = t(state.updateText.key, state.updateText.vars);
 }
 
 // ---------------------------------------------------------------- events
@@ -71,10 +156,10 @@ function bindEvents() {
     }
     const value = parseNumber(raw);
     if (!(value > 0)) {
-      setHint('Bitte einen gültigen Wert für µm pro Pixel eintragen.');
+      setHintKey('status.invalidScale');
       return;
     }
-    applyScale(value, 'manuell');
+    applyScale(value, '@manual');
   });
   $('scaleInput').addEventListener('keydown', (event) => {
     if (event.key === 'Enter') $('scaleApply').click();
@@ -203,16 +288,16 @@ async function loadFile(file) {
     ? file.type.startsWith('image/')
     : /\.(jpe?g|png|webp|avif|bmp)$/i.test(file.name);
   if (!looksLikeImage) {
-    setHint('Bitte eine Bilddatei wählen: JPEG, PNG oder WebP.');
+    setHintKey('status.wrongFile');
     return;
   }
 
-  setHint('Bild wird geladen …');
+  setHintKey('status.loading');
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);
   } catch (err) {
-    setHint('Dieses Format kann der Browser nicht lesen. Bitte JPEG oder PNG verwenden.');
+    setHintKey('status.unreadableFormat');
     return;
   }
 
@@ -233,8 +318,8 @@ async function loadFile(file) {
   if (bitmap.close) bitmap.close();
 
   resetForImage(canvas, fileW, fileH, file.name);
-  $('stageMeta').textContent = `${nf.format(fileW)} × ${nf.format(fileH)} px`;
-  setHint('Bild geladen. Suche Kügelchen …');
+  updateStageText();
+  setHintKey('status.loaded');
 
   try {
     const meta = await parseImageMetadata(file);
@@ -255,12 +340,13 @@ async function loadFile(file) {
 
 function loadDemo() {
   const canvas = createDemoImage();
-  resetForImage(canvas, canvas.width, canvas.height, 'Beispielbild');
+  resetForImage(canvas, canvas.width, canvas.height, t('stage.demoName'));
   state.meta = null;
   renderMetadata(null);
-  applyScale(0.45, 'Beispiel-Maßstab', false);
-  $('stageMeta').textContent = `${nf.format(canvas.width)} × ${nf.format(canvas.height)} px · Beispiel`;
-  setHint('Beispielbild mit Wolken. Analyse läuft …');
+  applyScale(0.45, '@demo', false);
+  state.isDemo = true;
+  updateStageText();
+  setHintKey('status.demo');
   runAnalysis();
 }
 
@@ -281,6 +367,7 @@ function resetForImage(canvas, fileW, fileH, name) {
   state.params.minDpx = Math.min(12, Math.max(3, fileW * 0.005));
 
   $('calibPanel').hidden = true;
+  state.calibReadout = { key: null, vars: null };
   $('calibReadout').textContent = '';
   $('calibLength').value = '';
   $('stage').hidden = false;
@@ -289,6 +376,7 @@ function resetForImage(canvas, fileW, fileH, name) {
   $('stage').style.cursor = '';
   $('emptyState').style.display = 'none';
   $('results').hidden = true;
+  state.isDemo = false;
   $('stageName').textContent = name;
   $('stageMeta').textContent = `${nf.format(fileW)} × ${nf.format(fileH)} px`;
   $('stageDot').classList.add('on');
@@ -320,15 +408,17 @@ function clearAll() {
   state.selectedId = null;
   state.calib = { active: false, points: [] };
   state.display.zoom = 1;
+  state.isDemo = false;
 
   $('stage').hidden = true;
   $('stage').style.cursor = '';
   $('emptyState').style.display = '';
   $('results').hidden = true;
-  $('stageName').textContent = 'Kein Bild';
+  $('stageName').textContent = t('stage.noImage');
   $('stageMeta').textContent = '–';
   $('stageDot').classList.remove('on');
   $('calibPanel').hidden = true;
+  state.calibReadout = { key: null, vars: null };
   $('calibReadout').textContent = '';
   $('calibLength').value = '';
   $('zoom').value = '100';
@@ -341,7 +431,7 @@ function clearAll() {
   syncParamsToUi();
   updateScaleUi();
   renderMetadata(null);
-  setHint('Bild laden, um zu starten.');
+  setHintKey('stage.start');
   drawStage();
 }
 
@@ -355,7 +445,7 @@ function applyScale(umPerPx, source, rerun = true) {
   if (!(umPerPx > 0)) {
     state.scale = { umPerPx: null, source: null };
   } else {
-    state.scale = { umPerPx, source: source || 'manuell' };
+    state.scale = { umPerPx, source: source || '@manual' };
   }
   updateScaleUi();
   if (rerun && state.imageCanvas) runAnalysis();
@@ -369,12 +459,19 @@ function updateScaleUi() {
   });
 
   $('scaleInput').value = value ? fmtInput(value) : '';
-  $('scaleSource').textContent = value ? state.scale.source || 'gesetzt' : 'kein Maßstab';
+  $('scaleSource').textContent = value ? sourceLabel(state.scale.source) : t('scale.none');
   $('scaleSource').classList.toggle('is-set', !!value);
   $('scaleHelp').textContent = value
-    ? `1 Pixel = ${fmt(value, 4)} µm. Alle Längen sind in µm.`
-    : 'Ohne Maßstab rechnet das Programm in Pixeln. Der Maßstab kommt aus den Bilddetails oder aus einer gezeichneten Strecke.';
+    ? t('scale.help.set', { value: fmt(value, 4) })
+    : t('scale.help.none');
   setSizeInputs();
+}
+
+function sourceLabel(source) {
+  if (source === '@manual' || source === 'manuell') return t('source.manual');
+  if (source === '@demo' || source === 'Beispiel-Maßstab') return t('source.demoScale');
+  if (source === '@drawn' || source === 'aus gezeichneter Strecke') return t('source.drawn');
+  return i18n.source(source) || t('source.manual');
 }
 
 function setSizeInputs() {
@@ -404,7 +501,7 @@ function readSizeInputs() {
 function renderMetadata(meta) {
   if (!meta) {
     $('metaCount').textContent = '';
-    $('metaRows').innerHTML = '<p class="hint">Noch kein Bild geladen.</p>';
+    $('metaRows').innerHTML = `<p class="hint">${esc(t('meta.none'))}</p>`;
     $('scaleHints').innerHTML = '';
     return;
   }
@@ -414,27 +511,27 @@ function renderMetadata(meta) {
     ? meta.rows
         .map(
           (row) =>
-            `<div class="meta-row"><span>${esc(row[0])}</span><b>${esc(row[1])}</b></div>`
+            `<div class="meta-row"><span>${esc(i18n.label(row[0]))}</span><b>${esc(row[1])}</b></div>`
         )
         .join('')
-    : '<p class="hint">Keine Bilddetails gefunden.</p>';
+    : `<p class="hint">${esc(t('status.noDetails'))}</p>`;
 
   let html = '';
   for (let i = 0; i < meta.candidates.length; i++) {
     const candidate = meta.candidates[i];
-    const badge = candidate.confidence === 'high' ? 'aus Text' : 'bitte prüfen';
+    const badge = candidate.confidence === 'high' ? t('status.autoScale') : t('status.checkScale');
     html += `<div class="scale-hint">
-      <span>${esc(candidate.source)}<small>${fmt(candidate.umPerPx, 4)} µm/px · ${badge}</small></span>
-      <button class="btn ghost small" type="button" data-scale="${i}">Übernehmen</button>
+      <span>${esc(i18n.source(candidate.source))}<small>${fmt(candidate.umPerPx, 4)} µm/px · ${badge}</small></span>
+      <button class="btn ghost small" type="button" data-scale="${i}">${esc(t('action.apply'))}</button>
     </div>`;
   }
   if (meta.magnification) {
-    html += `<p class="hint">Vergrößerung ${meta.magnification}× gefunden. Die Zoomstufe allein reicht nicht für µm. Nötig ist die Pixelgröße oder ein Maßstab im Bild.</p>`;
+    html += `<p class="hint">${esc(t('status.magnification', { value: meta.magnification }))}</p>`;
   }
   if (!meta.candidates.length) {
-    html += '<p class="hint">Kein µm/px-Wert in den Details. Bitte Maßstab eintragen oder eine Strecke zeichnen.</p>';
+    html += `<p class="hint">${esc(t('status.noScaleCandidate'))}</p>`;
   } else if (meta.candidates.every((candidate) => candidate.confidence !== 'high')) {
-    html += '<p class="hint">Die Datei-Auflösung ist oft nur Druckauflösung. Bitte mit einem bekannten Maßstab prüfen.</p>';
+    html += `<p class="hint">${esc(t('status.lowConfidence'))}</p>`;
   }
   $('scaleHints').innerHTML = html;
 }
@@ -443,16 +540,16 @@ function renderMetadata(meta) {
 
 function startCalibration() {
   if (!state.imageCanvas) {
-    setHint('Bitte zuerst ein Bild laden.');
+    setHintKey('status.noImage');
     return;
   }
   state.calib.active = true;
   state.calib.points = [];
   $('calibPanel').hidden = false;
-  $('calibReadout').textContent = 'Punkt 1 von 2 setzen.';
+  setCalibReadout('status.point1');
   $('stage').style.cursor = 'crosshair';
   $('stage').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  setHint('Maßstab: zwei Punkte auf einer bekannten Strecke anklicken.');
+  setHintKey('status.scaleInstruction');
   drawStage();
 }
 
@@ -460,6 +557,7 @@ function stopCalibration() {
   state.calib.active = false;
   state.calib.points = [];
   $('calibPanel').hidden = true;
+  state.calibReadout = { key: null, vars: null };
   $('calibReadout').textContent = '';
   $('stage').style.cursor = '';
   drawStage();
@@ -467,24 +565,24 @@ function stopCalibration() {
 
 function applyCalibration() {
   if (state.calib.points.length < 2) {
-    $('calibReadout').textContent = 'Bitte zuerst zwei Punkte setzen.';
+    setCalibReadout('status.needPoints');
     return;
   }
   const um = parseNumber($('calibLength').value);
   if (!(um > 0)) {
-    $('calibReadout').textContent = 'Bitte eine Länge in µm eintragen.';
+    setCalibReadout('status.needLength');
     return;
   }
   const [a, b] = state.calib.points;
   const analysisDistance = Math.hypot(b.x - a.x, b.y - a.y);
   const fileDistance = analysisDistance * getFilePxPerAnalysisPx();
   if (fileDistance < 1) {
-    $('calibReadout').textContent = 'Die Strecke ist zu kurz. Bitte weiter auseinander klicken.';
+    setCalibReadout('status.tooShort');
     return;
   }
   const umPerPx = um / fileDistance;
   stopCalibration();
-  applyScale(umPerPx, 'aus gezeichneter Strecke');
+  applyScale(umPerPx, '@drawn');
 }
 
 function handleCalibrationPoint(point) {
@@ -493,11 +591,11 @@ function handleCalibrationPoint(point) {
   drawStage();
 
   if (state.calib.points.length === 1) {
-    $('calibReadout').textContent = 'Punkt 1 gesetzt. Jetzt Punkt 2 setzen.';
+    setCalibReadout('status.point1Set');
   } else {
     const [a, b] = state.calib.points;
     const distance = Math.hypot(b.x - a.x, b.y - a.y);
-    $('calibReadout').textContent = `Strecke: ${fmt(distance, 1)} px. Jetzt die Länge in µm eintragen.`;
+    setCalibReadout('status.distance', { value: fmt(distance, 1) });
     $('calibLength').focus();
   }
 }
@@ -520,7 +618,7 @@ function runAnalysis() {
   try {
     imageData = state.imageCtx.getImageData(0, 0, aw, ah);
   } catch (err) {
-    setHint('Das Bild kann nicht gelesen werden.');
+    setHintKey('status.analysisError');
     return;
   }
 
@@ -544,7 +642,9 @@ function runAnalysis() {
     $('results').hidden = true;
     $('exportCsv').disabled = true;
     drawStage();
-    setHint(result.error);
+    setHintKey(
+      /Zu wenig Kontrast/i.test(result.error) ? 'status.lowContrast' : 'status.analysisError'
+    );
     return;
   }
 
@@ -571,12 +671,16 @@ function runAnalysis() {
   drawStage();
 
   const unit = umPerAnalysisPx ? 'µm' : 'px';
-  const splitText = result.splitCount ? ` · ${result.splitCount} Klumpen getrennt` : '';
-  setHint(
-    `${nf.format(result.blobs.length)} Kügelchen · Schwelle ${Math.round(result.threshold)} · ${
-      result.polarity === 'dark' ? 'dunkle' : 'helle'
-    } Objekte · ${unit}${splitText}`
-  );
+  const splitText = result.splitCount
+    ? t('status.split', { n: nf.format(result.splitCount) })
+    : '';
+  setHintKey('status.analyzing', {
+    n: nf.format(result.blobs.length),
+    threshold: Math.round(result.threshold),
+    polarity: t(result.polarity === 'dark' ? 'status.polarity.dark' : 'status.polarity.bright'),
+    unit,
+    split: splitText,
+  });
 }
 
 function computeUniformity(blobs, aw, ah) {
@@ -639,7 +743,7 @@ function renderStats(result, aw, ah) {
 function renderHistogram(values, unit, count) {
   const host = $('histogram');
   if (!values.length) {
-    host.innerHTML = '<p class="hint">Keine Werte. Schwelle oder Mindestgröße ändern.</p>';
+    host.innerHTML = `<p class="hint">${esc(t('status.analysis.empty'))}</p>`;
     $('histNote').textContent = '';
     return;
   }
@@ -669,27 +773,29 @@ function renderHistogram(values, unit, count) {
     })
     .join('');
 
-  $('histNote').textContent = `n = ${nf.format(count)} · Median ${fmtSize(
-    percentile(values, 0.5),
-    unit
-  )} ${unit} · Klasse ${fmt(span / bins, 2)} ${unit}`;
+  $('histNote').textContent = t('hist.note', {
+    n: nf.format(count),
+    median: fmtSize(percentile(values, 0.5), unit),
+    unit,
+    class: fmt(span / bins, 2),
+  });
 }
 
 function renderCloud(result, unit, factor) {
   const cloud = result.cloud;
   const count = result.blobs.length;
   const tag = $('cloudTag');
-  let label = 'zu wenige';
+  let label = t('cloud.tag.few');
   let className = 'tag';
   if (count >= 8 && cloud) {
     if (cloud.clarkEvans < 0.95) {
-      label = 'geklumpt';
+      label = t('cloud.tag.clustered');
       className = 'tag warm';
     } else if (cloud.clarkEvans < 1.1) {
-      label = 'zufällig';
+      label = t('cloud.tag.random');
       className = 'tag';
     } else {
-      label = 'gleichmäßig';
+      label = t('cloud.tag.uniform');
       className = 'tag cool';
     }
   }
@@ -706,15 +812,18 @@ function renderCloud(result, unit, factor) {
 
   const parts = [];
   if (cloud && count >= 3) {
-    parts.push(`Mittlerer Abstand ${fmtSize(cloud.meanNN * factor, unit)} ${unit}.`);
+    parts.push(
+      t('status.cloud.mean', { value: fmtSize(cloud.meanNN * factor, unit), unit })
+    );
   }
-  parts.push('R < 0,95 = Wolken, R ≈ 1 = Zufall, R > 1,1 = gleichmäßig.');
-  parts.push('Streuung = Unterschied der Belegung im 8×8-Raster.');
+  parts.push(t('status.cloud.rule'));
+  parts.push(t('status.cloud.spread'));
   if (cloud && cloud.clusterCount) {
     parts.push(
-      `${nf.format(cloud.clusterCount)} Gruppen, größte mit ${nf.format(
-        cloud.largestClusterSize
-      )} Kügelchen.`
+      t('status.cloud.clusters', {
+        groups: nf.format(cloud.clusterCount),
+        n: nf.format(cloud.largestClusterSize),
+      })
     );
   }
   $('cloudNote').textContent = parts.join(' ');
@@ -737,8 +846,8 @@ function renderTable(result, unit, factor) {
     .join('');
   $('tableNote').textContent =
     sorted.length > 300
-      ? `300 von ${nf.format(sorted.length)}`
-      : `${nf.format(sorted.length)} Zeilen`;
+      ? t('table.limited', { n: nf.format(sorted.length) })
+      : t('table.rows', { n: nf.format(sorted.length) });
 }
 
 function updateTableSelection() {
@@ -796,7 +905,11 @@ function drawStage() {
     if (selected) {
       const unit = result.umPerAnalysisPx ? 'µm' : 'px';
       const factor = result.umPerAnalysisPx || 1;
-      const text = `Nr. ${selected.id} · Ø ${fmtSize(selected.dEq * factor, unit)} ${unit}`;
+      const text = t('status.selected', {
+        id: selected.id,
+        diameter: fmtSize(selected.dEq * factor, unit),
+        unit,
+      });
       ctx.save();
       ctx.beginPath();
       ctx.arc(selected.cx, selected.cy, Math.max(3, selected.dEq / 2), 0, Math.PI * 2);
@@ -942,8 +1055,8 @@ function onStageMove(event) {
   const rect = $('stage').getBoundingClientRect();
   const unit = state.result.umPerAnalysisPx ? 'µm' : 'px';
   const factor = state.result.umPerAnalysisPx || 1;
-  tip.innerHTML = `<b>Nr. ${blob.id}</b>${blob.estimated ? ' · geschätzt' : ''} · Ø ${fmtSize(blob.dEq * factor, unit)} ${unit}<br>
-    Fläche ${fmt(blob.area * factor * factor, 0)} ${unit}² · Rundheit ${blob.estimated ? '–' : fmt(blob.roundness, 2)}`;
+  tip.innerHTML = `<b>${esc(t('status.selected', { id: blob.id, diameter: fmtSize(blob.dEq * factor, unit), unit }))}</b>${blob.estimated ? esc(t('status.estimated')) : ''}<br>
+    ${esc(t('status.area', { area: fmt(blob.area * factor * factor, 0), unit, roundness: blob.estimated ? '–' : fmt(blob.roundness, 2) }))}`;
   tip.hidden = false;
   tip.style.left = `${event.clientX - rect.left}px`;
   tip.style.top = `${event.clientY - rect.top - 10}px`;
@@ -984,29 +1097,25 @@ function applyZoom() {
   $('stageInner').style.width = `${percent}%`;
 }
 
-function setHint(text) {
-  $('stageHint').textContent = text;
-}
-
 // ---------------------------------------------------------------- exports
 
 function exportPng() {
   if (!state.imageCanvas) return;
   drawStage();
   $('stage').toBlob((blob) => {
-    if (blob) download(blob, `${baseName()}_messung.png`);
+    if (blob) download(blob, `${baseName()}_${language() === 'en' ? 'measurement' : 'messung'}.png`);
   }, 'image/png');
 }
 
 function exportCsv() {
   const result = state.result;
   if (!result || !result.blobs.length) {
-    setHint('Keine Messwerte zum Exportieren.');
+    setHintKey('status.noExport');
     return;
   }
   const unit = result.umPerAnalysisPx ? 'µm' : 'px';
   const factor = result.umPerAnalysisPx || 1;
-  const lines = ['Nr;X;Y;Durchmesser;Flaeche;Rundheit;Soliditaet;Gruppe;Schaetzung;Einheit'];
+  const lines = [t('csv.header')];
   for (const blob of result.blobs) {
     lines.push(
       [
@@ -1024,7 +1133,7 @@ function exportCsv() {
     );
   }
   const csv = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  download(csv, `${baseName()}_messwerte.csv`);
+  download(csv, `${baseName()}_${language() === 'en' ? 'measurements' : 'messwerte'}.csv`);
 }
 
 async function download(blob, name) {
@@ -1032,9 +1141,9 @@ async function download(blob, name) {
     try {
       const bytes = Array.from(new Uint8Array(await blob.arrayBuffer()));
       const path = await tauri.invoke('save_file', { name, bytes });
-      if (path) setHint(`Gespeichert: ${path}`);
+      if (path) setHintKey('status.saved', { path });
     } catch (err) {
-      setHint(`Speichern fehlgeschlagen: ${cleanError(err)}`);
+      setHintKey('status.saveError', { error: cleanError(err) });
     }
     return;
   }
@@ -1050,8 +1159,9 @@ async function download(blob, name) {
 }
 
 function baseName() {
-  const raw = (state.fileName || 'messung').replace(/\.[^.]+$/, '');
-  return raw.replace(/[^a-zA-Z0-9äöüÄÖÜß._-]+/g, '_').slice(0, 60) || 'messung';
+  const fallback = language() === 'en' ? 'measurement' : 'messung';
+  const raw = (state.fileName || fallback).replace(/\.[^.]+$/, '');
+  return raw.replace(/[^a-zA-Z0-9äöüÄÖÜß._-]+/g, '_').slice(0, 60) || fallback;
 }
 
 // ---------------------------------------------------------------- desktop app
@@ -1067,9 +1177,9 @@ async function initDesktop() {
   try {
     const info = await tauri.invoke('app_info');
     $('appVersion').textContent = `v${info.version}`;
-    $('appStatus').textContent = 'Windows-App · prüft automatisch auf Updates.';
+    setAppStatus('app.status');
   } catch {
-    $('appStatus').textContent = 'Windows-App';
+    setAppStatus('app.windows');
   }
 
   window.setTimeout(() => checkForUpdates(false), 900);
@@ -1081,7 +1191,7 @@ async function checkForUpdates(manual) {
   const button = $('updateCheck');
 
   if (manual) {
-    status.textContent = 'Suche nach Updates …';
+    setAppStatus('update.searching');
     button.disabled = true;
   }
 
@@ -1089,14 +1199,17 @@ async function checkForUpdates(manual) {
     const update = await tauri.invoke('check_update');
     if (update) {
       pendingUpdate = update;
-      $('updateText').textContent = `Version ${update.version} ist verfügbar. Die App startet nach der Installation neu.`;
+      setUpdateText('update.available', { version: update.version });
       $('updateBanner').hidden = false;
-      status.textContent = `Version ${update.version} ist verfügbar.`;
+      setAppStatus('update.available.short', { version: update.version });
     } else {
-      status.textContent = manual ? 'Du hast die neueste Version.' : 'Auf dem neuesten Stand.';
+      setAppStatus(manual ? 'update.latest' : 'update.current');
     }
   } catch (err) {
-    if (manual) status.textContent = cleanError(err);
+    if (manual) {
+      state.appStatus = { key: null, vars: null };
+      status.textContent = cleanError(err);
+    }
   } finally {
     if (manual) button.disabled = false;
   }
@@ -1106,16 +1219,17 @@ async function installUpdate() {
   if (!tauri || !pendingUpdate) return;
   const button = $('updateInstall');
   button.disabled = true;
-  button.textContent = 'Wird geladen …';
-  $('updateText').textContent = 'Die neue Version wird heruntergeladen. Die App schließt sich danach selbst.';
+  button.textContent = t('update.loading');
+  setUpdateText('update.downloading');
 
   try {
     await tauri.invoke('install_update', { url: pendingUpdate.url });
     button.disabled = false;
-    button.textContent = 'Jetzt installieren';
+    button.textContent = t('update.install');
   } catch (err) {
     button.disabled = false;
-    button.textContent = 'Jetzt installieren';
+    button.textContent = t('update.install');
+    state.updateText = { key: null, vars: null };
     $('updateText').textContent = cleanError(err);
   }
 }
@@ -1123,7 +1237,7 @@ async function installUpdate() {
 function cleanError(err) {
   if (typeof err === 'string') return err;
   if (err && typeof err.message === 'string') return err.message;
-  return 'Das hat nicht geklappt. Bitte später noch einmal versuchen.';
+  return t('status.errorFallback');
 }
 
 // ---------------------------------------------------------------- UI helpers
@@ -1157,7 +1271,9 @@ function fmt(value, digits = 1) {
   if (!formatters.has(key)) {
     formatters.set(
       key,
-      new Intl.NumberFormat('de-DE', { maximumFractionDigits: key })
+      new Intl.NumberFormat(language() === 'en' ? 'en-US' : 'de-DE', {
+        maximumFractionDigits: key,
+      })
     );
   }
   return formatters.get(key).format(value);
@@ -1171,7 +1287,8 @@ function fmtSize(value, unit) {
 
 function fmtInput(value) {
   if (!isFinite(value)) return '';
-  return String(Number(value.toFixed(4))).replace('.', ',');
+  const text = String(Number(value.toFixed(4)));
+  return language() === 'en' ? text : text.replace('.', ',');
 }
 
 function parseNumber(value) {
@@ -1182,7 +1299,8 @@ function parseNumber(value) {
 }
 
 function decimal(value) {
-  return String(Number(value.toFixed(3))).replace('.', ',');
+  const text = String(Number(value.toFixed(3)));
+  return language() === 'en' ? text : text.replace('.', ',');
 }
 
 function percentile(sorted, fraction) {
