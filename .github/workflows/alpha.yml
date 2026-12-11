@@ -84,9 +84,12 @@ jobs:
           fi
 
           NUMBER=${VERSION%%.*}
-          LETTER=${VERSION##*.}
+          SUFFIX=${VERSION#*.}
+          LETTER=${SUFFIX:0:1}
+          PATCH=${SUFFIX:1}
+          PATCH=${PATCH:-0}
           INDEX=$(python -c "print(ord('$LETTER') - 96)")
-          SEMVER="$NUMBER.$INDEX.0"
+          SEMVER="$NUMBER.$INDEX.$PATCH"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "semver=$SEMVER" >> "$GITHUB_OUTPUT"
 
