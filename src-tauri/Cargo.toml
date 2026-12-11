@@ -1,6 +1,6 @@
 [package]
 name = "analizez"
-version = "0.19.0"
+version = "0.16.0"
 description = "Fettkugeln und Partikel in Mikroskopbildern messen"
 authors = ["Meralchen"]
 edition = "2021"

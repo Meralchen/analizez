@@ -21,10 +21,10 @@ fn percentile(sorted: &[f32], fraction: f32) -> f32 {
 
 fn main() {
     let cases = [
-        ("perilipin-d.png", 195.0_f32),
-        ("perilipin-a.png", 178.0_f32),
+        ("perilipin-d.png", 195.0_f32, Channel::Red),
+        ("perilipin-a.png", 178.0_f32, Channel::Green),
     ];
-    for (name, bar_px) in cases {
+    for (name, bar_px, channel) in cases {
         let Some(path) = ["test-images", "../test-images", "../../test-images"]
             .iter()
             .map(|base| Path::new(base).join(name))
@@ -52,7 +52,7 @@ fn main() {
             split: true,
             flatten: true,
             exclude_border: true,
-            channel: Channel::Luma,
+            channel,
             ..Params::default()
         };
         let result = match analyze(&image, &params) {

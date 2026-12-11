@@ -14,6 +14,139 @@ pub struct Topic {
     pub keys: &'static str,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Term {
+    pub term_de: &'static str,
+    pub term_en: &'static str,
+    pub body_de: &'static str,
+    pub body_en: &'static str,
+    pub keys: &'static str,
+}
+
+/// Short explanations in plain language. They are intentionally independent
+/// from the longer task topics below so a reader can look up one word first.
+pub const GLOSSARY: &[Term] = &[
+    Term {
+        term_de: "Maßstab",
+        term_en: "Scale",
+        body_de: "Der Maßstab sagt, wie groß ein Pixel in der Wirklichkeit ist. Er kommt aus der Bilddatei oder aus einer gezeichneten Strecke mit bekannter Länge. Ohne Maßstab rechnet das Programm in Pixeln.",
+        body_en: "The scale says how large one pixel is in reality. It comes from the image file or from a drawn line of known length. Without a scale the program calculates in pixels.",
+        keys: "maßstab scale kalibrierung calibration",
+    },
+    Term {
+        term_de: "µm pro Pixel",
+        term_en: "µm per pixel",
+        body_de: "Diese Zahl verbindet Pixel und Mikrometer. Bei 0,45 µm pro Pixel ist ein Pixel 0,45 Tausendstel Millimeter breit. Ein falscher Wert verändert jede Größenangabe.",
+        body_en: "This number links pixels and micrometres. At 0.45 µm per pixel one pixel is 0.45 thousandths of a millimetre wide. A wrong value changes every size result.",
+        keys: "µm pixel mikrometer micrometer einheit unit",
+    },
+    Term {
+        term_de: "Pixel",
+        term_en: "Pixel",
+        body_de: "Ein Pixel ist ein Bildpunkt. Längen in Pixeln sind nur dann mit anderen Bildern vergleichbar, wenn deren Vergrößerung gleich ist.",
+        body_en: "A pixel is one point in the image. Lengths in pixels are only comparable with other images when the magnification is the same.",
+        keys: "pixel bildpunkt auflösung resolution",
+    },
+    Term {
+        term_de: "Kandidat",
+        term_en: "Candidate",
+        body_de: "Ein Kandidat ist eine Stelle, die das Programm als mögliches Objekt erkannt hat. Unsichere Kandidaten kommen in die Prüfliste und zählen erst nach einer Entscheidung.",
+        body_en: "A candidate is a spot the program found as a possible object. Uncertain candidates go to the review list and count only after a decision.",
+        keys: "kandidat candidate prüfliste review unsicher uncertain",
+    },
+    Term {
+        term_de: "Objekt",
+        term_en: "Object",
+        body_de: "Objekt ist hier ein gemessener Fetttropfen oder ein Partikel. Die Zahl der Objekte ist das wichtigste Ergebnis der Messung.",
+        body_en: "Here an object is a measured fat droplet or particle. The number of objects is the main result of the measurement.",
+        keys: "objekt object tropfen droplet partikel particle",
+    },
+    Term {
+        term_de: "Schwelle",
+        term_en: "Threshold",
+        body_de: "Die Schwelle trennt helle Objekte vom dunkleren Hintergrund. Ein höherer Wert nimmt nur die deutlichsten Stellen, ein niedrigerer Wert nimmt mehr und schwächere Stellen mit.",
+        body_en: "The threshold separates bright objects from the darker background. A higher value keeps only the clearest spots; a lower value includes more and weaker spots.",
+        keys: "schwelle threshold kontrast contrast",
+    },
+    Term {
+        term_de: "Wasserscheide",
+        term_en: "Watershed",
+        body_de: "Die Wasserscheide trennt Objekte, die zusammenkleben. Sie zieht eine Grenze durch die schmalste Stelle zwischen zwei Kernen. So werden aus einem Klumpen zwei Tropfen.",
+        body_en: "The watershed separates objects that touch. It draws a border through the narrowest point between two centres, turning one clump into two droplets.",
+        keys: "wasserscheide watershed trennen split klumpen clump",
+    },
+    Term {
+        term_de: "Perilipin",
+        term_en: "Perilipin",
+        body_de: "Perilipin ist ein Protein auf der Oberfläche von Fetttropfen. In der Mikroskopie markiert es den Rand eines Tropfens und hilft, Fett von anderen Strukturen zu unterscheiden.",
+        body_en: "Perilipin is a protein on the surface of fat droplets. In microscopy it marks the rim of a droplet and helps to separate fat from other structures.",
+        keys: "perilipin protein fett fat tropfen droplet",
+    },
+    Term {
+        term_de: "Kolokalisation",
+        term_en: "Colocalization",
+        body_de: "Kolokalisation bedeutet: Zwei Farben liegen an derselben Stelle im Bild. Ein hoher Wert spricht für einen räumlichen Zusammenhang, beweist aber keine Ursache.",
+        body_en: "Colocalization means two colours are at the same place in the image. A high value suggests a spatial relation but does not prove a cause.",
+        keys: "kolokalisation colocalization farbe color überlagerung overlap",
+    },
+    Term {
+        term_de: "Differenzbild",
+        term_en: "Difference image",
+        body_de: "Das Differenzbild zeigt, was Schärfen und Entrauschen am Vorschaubild verändern. Es ist nur eine Kontrolle. Gemessen wird immer das Original.",
+        body_en: "The difference image shows what sharpening and denoising change in the preview. It is only a check. Measurement always uses the original.",
+        keys: "differenz difference bild image verbessern enhance",
+    },
+    Term {
+        term_de: "ROI",
+        term_en: "ROI",
+        body_de: "ROI heißt Region of Interest, also ein selbst gezeichneter Bereich. Nur dieser Bereich wird ausgewertet. ROIs lassen sich speichern und auf ein anderes Bild übertragen.",
+        body_en: "ROI means region of interest, a area you draw yourself. Only this area is analysed. ROIs can be saved and transferred to another image.",
+        keys: "roi region bereich area ausschnitt",
+    },
+    Term {
+        term_de: "Flat-Field",
+        term_en: "Flat-field",
+        body_de: "Flat-Field gleicht eine ungleichmäßige Beleuchtung aus. Das Bild wird dadurch gleichmäßiger, aber es ist eine Schätzung aus dem Bild selbst und kein kalibrierter Referenzabgleich.",
+        body_en: "Flat-field evens out uneven lighting. The image becomes more uniform, but this is an estimate from the image itself, not a calibrated reference correction.",
+        keys: "flat field hintergrund background beleuchtung lighting shading",
+    },
+    Term {
+        term_de: "QC",
+        term_en: "QC",
+        body_de: "QC bedeutet Qualitätskontrolle. Grün heißt: Die Messung wirkt unauffällig. Gelb oder Rot heißt: Prüfen Sie Maßstab, Kontrast oder die gelben Ringe.",
+        body_en: "QC means quality control. Green means the measurement looks unremarkable. Yellow or red means check the scale, contrast or the yellow rings.",
+        keys: "qc qualität quality kontrolle control warnung warning",
+    },
+    Term {
+        term_de: "Durchmesser",
+        term_en: "Diameter",
+        body_de: "Der Durchmesser ist die Breite eines Tropfens durch seine Mitte. Das Programm gibt den flächengleichen Durchmesser an: die Breite eines Kreises mit derselben Fläche.",
+        body_en: "The diameter is the width of a droplet through its centre. The program reports the equivalent diameter: the width of a circle with the same area.",
+        keys: "durchmesser diameter größe size breite width",
+    },
+    Term {
+        term_de: "Rundheit",
+        term_en: "Roundness",
+        body_de: "Die Rundheit beschreibt, wie nah die Form an einem Kreis ist. 1,00 ist ein perfekter Kreis; je kleiner der Wert, desto unregelmäßiger ist der Rand.",
+        body_en: "Roundness describes how close the shape is to a circle. 1.00 is a perfect circle; a smaller value means a more irregular edge.",
+        keys: "rundheit roundness form shape kreis circle",
+    },
+    Term {
+        term_de: "Schwellenverfahren",
+        term_en: "Threshold method",
+        body_de: "Das Verfahren entscheidet, wie die Schwelle aus den Grauwerten berechnet wird. Otsu ist der Standard. Andere Verfahren können bei schwachem Kontrast besser passen.",
+        body_en: "The method decides how the threshold is calculated from the grey values. Otsu is the default. Other methods can work better with weak contrast.",
+        keys: "schwellenverfahren threshold method otsu triangle yen li huang",
+    },
+    Term {
+        term_de: "Z-Stapel",
+        term_en: "Z-stack",
+        body_de: "Ein Z-Stapel sind mehrere Bilder aus verschiedenen Tiefen. Eine Projektion fasst sie zu einem Bild zusammen. Die Orthogonalansicht zeigt einen Schnitt durch den Stapel.",
+        body_en: "A Z-stack is several images from different depths. A projection combines them into one image. The orthogonal view shows a cut through the stack.",
+        keys: "z-stapel stack ebene plane projektion projection orthogonal",
+    },
+];
+
 pub const TOPICS: &[Topic] = &[
     Topic {
         title_de: "Erste Schritte",
@@ -163,6 +296,25 @@ pub fn filter(query: &str) -> Vec<&'static Topic> {
         .collect()
 }
 
+/// Case-insensitive search over the glossary.
+pub fn filter_glossary(query: &str) -> Vec<&'static Term> {
+    let needle = query.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return GLOSSARY.iter().collect();
+    }
+    GLOSSARY
+        .iter()
+        .filter(|term| {
+            format!(
+                "{} {} {} {} {}",
+                term.term_de, term.term_en, term.body_de, term.body_en, term.keys
+            )
+            .to_ascii_lowercase()
+            .contains(&needle)
+        })
+        .collect()
+}
+
 /// Topics for the shortcut overview, in display order.
 pub fn shortcut_topics() -> Vec<&'static Topic> {
     TOPICS
@@ -210,6 +362,24 @@ mod tests {
         let hits = filter("colocalization");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title_de, "Kolokalisation");
+    }
+
+    #[test]
+    fn glossary_has_plain_language_entries_and_search() {
+        assert!(GLOSSARY.len() >= 12);
+        for term in GLOSSARY {
+            assert!(!term.term_de.is_empty());
+            assert!(!term.term_en.is_empty());
+            assert!(term.body_de.len() > 40, "{}", term.term_de);
+            assert!(term.body_en.len() > 40, "{}", term.term_en);
+            assert!(!term.keys.is_empty());
+        }
+        assert_eq!(filter_glossary("wasserscheide").len(), 1);
+        assert_eq!(filter_glossary("wasserscheide")[0].term_de, "Wasserscheide");
+        assert!(filter_glossary("differenzbild")
+            .iter()
+            .any(|term| term.term_de == "Differenzbild"));
+        assert_eq!(filter_glossary("").len(), GLOSSARY.len());
     }
 
     #[test]

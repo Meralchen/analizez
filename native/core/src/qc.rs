@@ -32,6 +32,31 @@ impl Qc {
     }
 }
 
+/// Variance of the 4-neighbour Laplacian. Sharp images have high values.
+/// The analysis uses the same measure for its blur warning.
+pub fn focus_variance(gray: &[f32], width: usize, height: usize) -> f32 {
+    if width < 3 || height < 3 || gray.len() < width * height {
+        return 0.0;
+    }
+    let mut sum = 0f64;
+    let mut square_sum = 0f64;
+    let mut count = 0usize;
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let i = y * width + x;
+            let value = gray[i - 1] + gray[i + 1] + gray[i - width] + gray[i + width] - 4.0 * gray[i];
+            sum += value as f64;
+            square_sum += (value * value) as f64;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return 0.0;
+    }
+    let mean = sum / count as f64;
+    (square_sum / count as f64 - mean * mean).max(0.0) as f32
+}
+
 pub fn qc(image: &RgbaImage, blobs: &[Blob], scale_present: bool) -> Qc {
     let (width, height) = image.dimensions();
     let mut out = Qc {
@@ -70,22 +95,7 @@ pub fn qc(image: &RgbaImage, blobs: &[Blob], scale_present: bool) -> Qc {
     out.saturated_percent = (saturated as f64 / n * 100.0) as f32;
     out.dark_percent = (dark as f64 / n * 100.0) as f32;
 
-    let mut laplacian_sum = 0f64;
-    let mut laplacian_sq = 0f64;
-    let mut count = 0usize;
-    for y in 1..h - 1 {
-        for x in 1..w - 1 {
-            let i = y * w + x;
-            let value = luma[i - 1] + luma[i + 1] + luma[i - w] + luma[i + w] - 4.0 * luma[i];
-            laplacian_sum += value as f64;
-            laplacian_sq += (value * value) as f64;
-            count += 1;
-        }
-    }
-    if count > 0 {
-        let mean = laplacian_sum / count as f64;
-        out.focus = (laplacian_sq / count as f64 - mean * mean).max(0.0) as f32;
-    }
+    out.focus = focus_variance(&luma, w, h);
 
     if out.scale_missing {
         out.flags.push("Maßstab fehlt".to_string());

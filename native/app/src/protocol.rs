@@ -1,12 +1,12 @@
 //! Reproducible analysis protocol (JSON).
 
-use analizez_core::{Channel, Params};
+use analizez_core::{Blob, Channel, Params, Roi};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
 pub const FORMAT: &str = "analizez-protocol";
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
@@ -21,6 +21,57 @@ pub enum ProtocolWarning {
     MissingFields(Vec<String>),
     ChecksumMissing,
     ChecksumMismatch,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResultFingerprint {
+    pub count: usize,
+    /// Sum of the equivalent diameters in pixels.
+    pub diameter_sum_px: f64,
+    /// Sum of the object areas in square pixels.
+    pub area_sum_px2: f64,
+}
+
+impl ResultFingerprint {
+    pub fn from_blobs(blobs: &[Blob]) -> Self {
+        // Round the sums to micrometre precision. Without this, a JSON
+        // round-trip can change the last f64 bit, which would make the file
+        // checksum fail even though the measurement is unchanged.
+        let round6 = |value: f64| (value * 1_000_000.0).round() / 1_000_000.0;
+        Self {
+            count: blobs.len(),
+            diameter_sum_px: round6(blobs.iter().map(|blob| blob.d_eq as f64).sum()),
+            area_sum_px2: round6(blobs.iter().map(|blob| blob.area as f64).sum()),
+        }
+    }
+
+    pub fn matches(&self, other: &Self) -> bool {
+        self.count == other.count
+            && close(self.diameter_sum_px, other.diameter_sum_px)
+            && close(self.area_sum_px2, other.area_sum_px2)
+    }
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= (a.abs().max(b.abs()) * 1e-4).max(1e-4)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtocolDifference {
+    ImageChecksum,
+    Count,
+    DiameterSum,
+    AreaSum,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProtocolCheck {
+    /// Stored checksum and fingerprint match the current image and result.
+    Match,
+    /// The stored values differ from the current measurement.
+    Mismatch(Vec<ProtocolDifference>),
+    /// The file has no fingerprint yet, or no result is loaded.
+    NotAvailable,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +109,36 @@ pub struct Protocol {
     pub group: String,
     #[serde(default)]
     pub checksum: String,
+    /// Public alpha version that wrote this protocol.
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub image_name: String,
+    #[serde(default)]
+    pub image_format: String,
+    #[serde(default)]
+    pub image_width: u32,
+    #[serde(default)]
+    pub image_height: u32,
+    /// FNV-1a checksum of the image file, with the `fnv1a64:` prefix.
+    #[serde(default)]
+    pub image_checksum: String,
+    #[serde(default)]
+    pub flat_field: bool,
+    #[serde(default = "default_flat_radius")]
+    pub flat_radius: u32,
+    #[serde(default)]
+    pub roi_exclude: bool,
+    #[serde(default)]
+    pub slice_um: String,
+    #[serde(default)]
+    pub rois: Vec<Roi>,
+    /// Review decisions, indexed by blob id. `None` is still open.
+    #[serde(default)]
+    pub review_decisions: Vec<Option<bool>>,
+    /// Count and size sums of the accepted result.
+    #[serde(default)]
+    pub result: Option<ResultFingerprint>,
 }
 
 impl Protocol {
@@ -77,6 +158,19 @@ impl Protocol {
             blind: false,
             group: "A".to_string(),
             checksum: String::new(),
+            app_version: String::new(),
+            image_name: String::new(),
+            image_format: String::new(),
+            image_width: 0,
+            image_height: 0,
+            image_checksum: String::new(),
+            flat_field: false,
+            flat_radius: 40,
+            roi_exclude: false,
+            slice_um: String::new(),
+            rois: Vec::new(),
+            review_decisions: Vec::new(),
+            result: None,
         }
     }
 
@@ -169,6 +263,11 @@ impl Protocol {
             "coloc_channel_a",
             "coloc_channel_b",
             "group",
+            "app_version",
+            "image_checksum",
+            "slice_um",
+            "review_decisions",
+            "result",
         ]
         .iter()
         .filter(|key| value.get(**key).is_none())
@@ -185,6 +284,38 @@ impl Protocol {
         }
 
         Ok(LoadedProtocol { protocol, warnings })
+    }
+
+    /// Compare the stored file checksum and result fingerprint with the current
+    /// measurement. A missing image or result means the check cannot run yet.
+    pub fn check(
+        &self,
+        image_checksum: Option<&str>,
+        current: Option<&ResultFingerprint>,
+    ) -> ProtocolCheck {
+        let (Some(stored), Some(actual)) = (self.result.as_ref(), current) else {
+            return ProtocolCheck::NotAvailable;
+        };
+        let mut differences = Vec::new();
+        if let Some(checksum) = image_checksum {
+            if !self.image_checksum.is_empty() && checksum != self.image_checksum {
+                differences.push(ProtocolDifference::ImageChecksum);
+            }
+        }
+        if stored.count != actual.count {
+            differences.push(ProtocolDifference::Count);
+        }
+        if !close(stored.diameter_sum_px, actual.diameter_sum_px) {
+            differences.push(ProtocolDifference::DiameterSum);
+        }
+        if !close(stored.area_sum_px2, actual.area_sum_px2) {
+            differences.push(ProtocolDifference::AreaSum);
+        }
+        if differences.is_empty() {
+            ProtocolCheck::Match
+        } else {
+            ProtocolCheck::Mismatch(differences)
+        }
     }
 }
 
@@ -210,6 +341,18 @@ fn default_coloc_threshold() -> f32 {
 
 fn default_group() -> String {
     "A".to_string()
+}
+
+fn default_flat_radius() -> u32 {
+    40
+}
+
+/// File checksum for the reproducibility protocol. The same FNV-1a prefix as
+/// the project file is used, so both files can be compared directly.
+pub fn checksum_file(path: &Path) -> String {
+    std::fs::read(path)
+        .map(|bytes| crate::project::checksum_bytes(&bytes))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -308,6 +451,91 @@ mod tests {
             .any(|warning| matches!(warning, ProtocolWarning::ChecksumMissing)));
         assert_eq!(checked.protocol.group, "A");
         let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn fingerprint_round_trip_and_match() {
+        let blobs = vec![blob(1, 10.0), blob(2, 20.0)];
+        let fingerprint = ResultFingerprint::from_blobs(&blobs);
+        assert_eq!(fingerprint.count, 2);
+        assert!((fingerprint.diameter_sum_px - 30.0).abs() < 1e-9);
+        let mut protocol = Protocol::new(Params::default());
+        protocol.app_version = "0.r".to_string();
+        protocol.image_checksum = "fnv1a64:test".to_string();
+        protocol.slice_um = "1,5".to_string();
+        protocol.review_decisions = vec![None, Some(true), Some(false)];
+        protocol.result = Some(fingerprint.clone());
+        let file = path("fingerprint");
+        protocol.save(&file).expect("save");
+        let checked = Protocol::load_checked(&file).expect("checked load");
+        assert!(
+            !checked
+                .warnings
+                .iter()
+                .any(|warning| matches!(warning, ProtocolWarning::ChecksumMismatch)),
+            "warnings: {:?}",
+            checked.warnings
+        );
+        let loaded = checked.protocol;
+        assert_eq!(loaded.app_version, "0.r");
+        assert_eq!(loaded.image_checksum, "fnv1a64:test");
+        assert_eq!(loaded.slice_um, "1,5");
+        assert_eq!(loaded.review_decisions, vec![None, Some(true), Some(false)]);
+        assert!(loaded.result.as_ref().expect("result").matches(&fingerprint));
+        assert_eq!(
+            loaded.check(Some("fnv1a64:test"), Some(&fingerprint)),
+            ProtocolCheck::Match
+        );
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn fingerprint_check_reports_changed_result_and_image() {
+        let original = ResultFingerprint {
+            count: 2,
+            diameter_sum_px: 30.0,
+            area_sum_px2: 100.0,
+        };
+        let mut protocol = Protocol::new(Params::default());
+        protocol.image_checksum = "fnv1a64:old".to_string();
+        protocol.result = Some(original.clone());
+        let changed = ResultFingerprint {
+            count: 3,
+            diameter_sum_px: 45.0,
+            area_sum_px2: 140.0,
+        };
+        assert_eq!(
+            protocol.check(Some("fnv1a64:new"), Some(&changed)),
+            ProtocolCheck::Mismatch(vec![
+                ProtocolDifference::ImageChecksum,
+                ProtocolDifference::Count,
+                ProtocolDifference::DiameterSum,
+                ProtocolDifference::AreaSum
+            ])
+        );
+    }
+
+    fn blob(id: usize, d: f32) -> Blob {
+        Blob {
+            id,
+            cx: 0.0,
+            cy: 0.0,
+            area: d * d * 0.785,
+            d_eq: d,
+            feret_min: d,
+            feret_max: d,
+            perimeter: d * 3.14,
+            roundness: 1.0,
+            solidity: 1.0,
+            aspect: 1.0,
+            mean_intensity: 0.0,
+            max_intensity: 0.0,
+            integrated_intensity: 0.0,
+            border: false,
+            estimated: false,
+            neighbor_contact: false,
+            group: 0,
+        }
     }
 
     #[test]

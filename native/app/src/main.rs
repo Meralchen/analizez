@@ -11,6 +11,7 @@ mod app;
 mod assistant;
 mod batch;
 mod cli;
+mod design;
 mod export;
 mod help;
 mod image_view;
@@ -18,6 +19,7 @@ mod import;
 mod learning;
 mod project;
 mod protocol;
+mod publication;
 mod report;
 mod series;
 mod update;
@@ -49,7 +51,7 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1360.0, 900.0])
-        .with_min_inner_size([1040.0, 720.0])
+        .with_min_inner_size([900.0, 600.0])
         .with_title(format!("analizez Alpha v{}", app::alpha()));
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")) {
         viewport = viewport.with_icon(icon);

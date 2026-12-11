@@ -54,10 +54,18 @@ pub struct Params {
     /// Fill holes inside a connected object. Off is useful for rings.
     #[serde(default = "default_true")]
     pub fill_holes: bool,
+    /// How readily the watershed splits a touching clump, 0..1.
+    /// Higher values split weaker necks. The default is deliberately cautious.
+    #[serde(default = "default_split_sensitivity")]
+    pub split_sensitivity: f32,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_split_sensitivity() -> f32 {
+    0.5
 }
 
 impl Default for Params {
@@ -76,6 +84,7 @@ impl Default for Params {
             channel: Channel::Luma,
             threshold_method: crate::threshold::Method::Otsu,
             fill_holes: true,
+            split_sensitivity: 0.5,
         }
     }
 }
@@ -98,6 +107,9 @@ pub struct Blob {
     pub integrated_intensity: f32,
     pub border: bool,
     pub estimated: bool,
+    /// The object touched at least one neighbour before splitting, or was a
+    /// split piece. Review shows this separately from a split estimate.
+    pub neighbor_contact: bool,
     pub group: usize,
 }
 
@@ -116,10 +128,20 @@ pub struct AnalysisResult {
     pub blobs: Vec<Blob>,
     pub mask: Vec<u8>,
     pub threshold: f32,
+    /// Otsu and Triangle suggestions on the same background-corrected image.
+    /// The selected method is in `threshold_method`; `threshold` is its value
+    /// after the manual offset.
+    pub threshold_otsu: f32,
+    pub threshold_triangle: f32,
     pub threshold_method: crate::threshold::Method,
     pub polarity: Polarity,
     /// Set when automatic polarity is close to a tie.
     pub polarity_warning: Option<String>,
+    /// Variance of the Laplacian of the original channel, for blur warnings.
+    pub focus: f32,
+    /// Set when the original image is likely blurred. The detection must not
+    /// hide this warning; review adds it to the image warnings.
+    pub sharpness_warning: Option<String>,
     pub split_count: usize,
     pub counts: Counts,
     /// Number of work tiles. 1 means the full image was processed at once.
@@ -167,6 +189,7 @@ struct Shape {
     max_intensity: f32,
     integrated_intensity: f32,
     estimated: bool,
+    neighbor_contact: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -291,12 +314,31 @@ fn analyze_inner(
             return Err("Die Intensitätsdaten passen nicht zur Bildgröße.".to_string());
         }
     }
+    let focus = crate::qc::focus_variance(&raw_values, w, h);
+    let sharpness_warning = if focus < 10.0 {
+        Some(format!(
+            "Das Bild ist unscharf (Fokus {focus:.0}). Die Erkennung kann kleine Scheinobjekte erzeugen. \
+             Erst das Bild verbessern (Mehr → Bild verbessern → Vorschau), dann erneut messen."
+        ))
+    } else if focus < 30.0 {
+        Some(
+            "Der Fokus ist grenzwertig. Vor dem Zählen das Bild verbessern oder die Prüfliste ganz durchgehen."
+                .to_string(),
+        )
+    } else {
+        None
+    };
     let intensity = intensity.unwrap_or(&raw_values);
 
     let mut field = gray;
     if params.flatten {
         let radius = 5usize.max((w.min(h) as f64 / 10.0).round() as usize);
-        let background = box_blur(&field, w, h, radius);
+        // Three box passes approximate a large Gaussian and follow uneven
+        // illumination better than one hard box. The mean is restored so the
+        // threshold stays on the familiar 0..255 scale.
+        let mut background = box_blur(&field, w, h, radius);
+        background = box_blur(&background, w, h, radius);
+        background = box_blur(&background, w, h, radius);
         let mut mean = 0.0f64;
         for value in &field {
             mean += *value as f64;
@@ -335,6 +377,9 @@ fn analyze_inner(
         );
     }
 
+    let threshold_otsu = crate::threshold::threshold(&hist, crate::threshold::Method::Otsu);
+    let threshold_triangle =
+        crate::threshold::threshold(&hist, crate::threshold::Method::Triangle);
     let threshold = crate::threshold::threshold(&hist, params.threshold_method) as i32;
     let _ = n;
     let mut dark_pixels = 0u64;
@@ -540,27 +585,6 @@ fn analyze_inner(
 
     let mut areas: Vec<f32> = measured.iter().map(|shape| shape.area).collect();
     let median_area = median(&mut areas);
-
-    let mut pieces: Vec<Shape> = Vec::new();
-    let mut split_count = 0usize;
-    for shape in measured {
-        let should_try = params.split
-            && shape.area >= 12.0
-            && shape.bw >= 5.0
-            && shape.bh >= 5.0
-            && (shape.area > median_area * 1.9 || shape.roundness < 0.78);
-        if should_try {
-            if let Some(parts) = split_component(&labels, w, h, &shape, intensity) {
-                if parts.len() >= 2 {
-                    pieces.extend(parts);
-                    split_count += 1;
-                    continue;
-                }
-            }
-        }
-        pieces.push(shape);
-    }
-
     let min_d = if params.min_d > 0.0 {
         params.min_d
     } else {
@@ -571,6 +595,56 @@ fn analyze_inner(
     } else {
         f32::INFINITY
     };
+
+    let mut pieces: Vec<Shape> = Vec::new();
+    let mut split_count = 0usize;
+    for mut shape in measured {
+        // A large or irregular component is a likely clump. This heuristic is
+        // used when splitting is off; when it is on, the watershed itself
+        // reports whether it saw more than one distance peak.
+        let suspicious = shape.area >= 12.0
+            && shape.bw >= 5.0
+            && shape.bh >= 5.0
+            && (shape.area > median_area * 1.9 || shape.roundness < 0.78);
+        if params.split {
+            let candidate = shape.area >= 12.0 && shape.bw >= 5.0 && shape.bh >= 5.0;
+            if candidate {
+                let mut multiple_peaks = false;
+                if let Some(parts) = split_component(
+                    &labels,
+                    w,
+                    h,
+                    &shape,
+                    intensity,
+                    params.split_sensitivity.clamp(0.0, 1.0),
+                    params.min_d.max(0.0),
+                    &mut multiple_peaks,
+                ) {
+                    // If any piece would fall outside the hard size limits, keep
+                    // the original object. Never let a split delete the object.
+                    if parts.len() >= 2
+                        && parts
+                            .iter()
+                            .all(|piece| piece.d_eq >= min_d && piece.d_eq <= max_d)
+                    {
+                        pieces.extend(parts.into_iter().map(|mut piece| {
+                            piece.neighbor_contact = true;
+                            piece
+                        }));
+                        split_count += 1;
+                        continue;
+                    }
+                }
+                if multiple_peaks {
+                    shape.neighbor_contact = true;
+                }
+            }
+        } else if suspicious {
+            shape.neighbor_contact = true;
+        }
+        pieces.push(shape);
+    }
+
     let min_round = params.min_round;
     let min_solidity = params.min_solidity;
 
@@ -585,11 +659,21 @@ fn analyze_inner(
             counts.too_big += 1;
             continue;
         }
-        if !piece.estimated && (piece.roundness < min_round || piece.solidity < min_solidity) {
+        // A likely clump that could not be split is kept as one uncertain
+        // object, even when its outline is irregular. Dropping it would silently
+        // lose real droplets; counting it without review would over-count.
+        if !piece.estimated
+            && !piece.neighbor_contact
+            && (piece.roundness < min_round || piece.solidity < min_solidity)
+        {
             counts.not_round += 1;
             continue;
         }
-        if params.max_aspect > 0.0 && piece.aspect > params.max_aspect {
+        if !piece.estimated
+            && !piece.neighbor_contact
+            && params.max_aspect > 0.0
+            && piece.aspect > params.max_aspect
+        {
             counts.not_round += 1;
             continue;
         }
@@ -614,6 +698,7 @@ fn analyze_inner(
             integrated_intensity: piece.integrated_intensity,
             border: piece.border,
             estimated: piece.estimated,
+            neighbor_contact: piece.neighbor_contact,
             group: 0,
         });
     }
@@ -623,10 +708,14 @@ fn analyze_inner(
         height,
         blobs,
         mask,
-        threshold: threshold as f32,
+        threshold: (threshold as f32 + offset).clamp(0.0, 255.0),
+        threshold_otsu,
+        threshold_triangle,
         threshold_method: params.threshold_method,
         polarity,
         polarity_warning,
+        focus,
+        sharpness_warning,
         split_count,
         counts,
         tiles,
@@ -715,6 +804,7 @@ fn measure_global(
         max_intensity: if max_int.is_finite() { max_int } else { 0.0 },
         integrated_intensity: sum_int as f32,
         estimated: false,
+        neighbor_contact: false,
     }
 }
 
@@ -724,6 +814,9 @@ fn split_component(
     _h: usize,
     shape: &Shape,
     intensity: &[f32],
+    sensitivity: f32,
+    min_d: f32,
+    multiple_peaks: &mut bool,
 ) -> Option<Vec<Shape>> {
     let min_x = shape.min_x;
     let min_y = shape.min_y;
@@ -805,6 +898,7 @@ fn split_component(
         return None;
     }
 
+    let sensitivity = sensitivity.clamp(0.0, 1.0);
     let min_peak = 2.2f32.max(max_dist * 0.2);
     let mut peak_at = vec![-1i32; size];
     let mut peaks: Vec<Peak> = Vec::new();
@@ -921,6 +1015,7 @@ fn split_component(
     if keep.len() < 2 {
         return None;
     }
+    *multiple_peaks = true;
 
     // Marker-controlled watershed: each foreground pixel is flooded from the
     // highest distance peak it can reach. Regions are real pixel sets, not
@@ -969,6 +1064,28 @@ fn split_component(
         basin[index] = best;
     }
 
+    // Check the neck between every pair of markers on the direct path. The
+    // lowest distance on that path is a conservative saddle. If it is high,
+    // the two peaks sit on one broad body, not on two droplets.
+    let allowed = 0.35 + 0.50 * sensitivity;
+    for a in 0..keep.len() {
+        for b in (a + 1)..keep.len() {
+            let dx = keep[b].x - keep[a].x;
+            let dy = keep[b].y - keep[a].y;
+            let steps = (dx * dx + dy * dy).sqrt().ceil().max(1.0) as usize * 2;
+            let mut saddle = f32::INFINITY;
+            for step in 0..=steps {
+                let t = step as f32 / steps as f32;
+                let x = (keep[a].x + dx * t).round().clamp(0.0, bw as f32 - 1.0) as usize;
+                let y = (keep[a].y + dy * t).round().clamp(0.0, bh as f32 - 1.0) as usize;
+                saddle = saddle.min(dist[y * bw + x]);
+            }
+            if saddle > keep[a].d.min(keep[b].d) * allowed {
+                return None;
+            }
+        }
+    }
+
     let mut parts = Vec::new();
     let mut mask = vec![0u8; size];
     for marker in 0..keep.len() as i32 {
@@ -981,9 +1098,9 @@ fn split_component(
             }
         }
         if count < 4 {
-            continue;
+            return None;
         }
-        parts.push(measure_local_region(
+        let part = measure_local_region(
             &mask,
             bw,
             bh,
@@ -992,7 +1109,12 @@ fn split_component(
             shape.border,
             intensity,
             w,
-        ));
+        );
+        // No artificial slivers and no piece below the practical size limit.
+        if part.area < shape.area * 0.08 || part.d_eq < min_d.max(2.0) * 0.6 {
+            return None;
+        }
+        parts.push(part);
     }
 
     if parts.len() < 2 {
@@ -1092,6 +1214,7 @@ fn measure_local_region(
         max_intensity: if max_int.is_finite() { max_int } else { 0.0 },
         integrated_intensity: sum_int as f32,
         estimated: true,
+        neighbor_contact: true,
     }
 }
 
@@ -1337,44 +1460,6 @@ fn clamp_index(value: isize, len: usize) -> usize {
     } else {
         value as usize
     }
-}
-
-fn otsu(hist: &[u32; 256], total: usize) -> i32 {
-    let mut sum = 0f64;
-    for i in 0..256 {
-        sum += i as f64 * hist[i] as f64;
-    }
-
-    let mut sum_b = 0f64;
-    let mut weight_b = 0u64;
-    let mut best = -1f64;
-    let mut start = 127usize;
-    let mut end = 127usize;
-
-    for i in 0..256 {
-        weight_b += hist[i] as u64;
-        if weight_b == 0 {
-            continue;
-        }
-        let weight_f = total as u64 - weight_b;
-        if weight_f == 0 {
-            break;
-        }
-        sum_b += i as f64 * hist[i] as f64;
-        let mean_b = sum_b / weight_b as f64;
-        let mean_f = (sum - sum_b) / weight_f as f64;
-        let between = weight_b as f64 * weight_f as f64 * (mean_b - mean_f).powi(2);
-        let tolerance = if best > 0.0 { best * 1e-12 } else { 0.0 };
-        if between > best + tolerance {
-            best = between;
-            start = i;
-            end = i;
-        } else if between >= best - tolerance {
-            end = i;
-        }
-    }
-
-    ((start + end) as f64 / 2.0).round() as i32
 }
 
 fn median(values: &mut [f32]) -> f32 {
@@ -1712,6 +1797,8 @@ mod tests {
         .expect("triangle analysis");
         assert_eq!(result.threshold_method, crate::threshold::Method::Triangle);
         assert!(result.threshold > 0.0 && result.threshold < 255.0);
+        assert!((result.threshold - result.threshold_triangle).abs() < 0.01);
+        assert!(result.threshold_otsu > 0.0 && result.threshold_otsu < 255.0);
     }
 
     #[test]
@@ -1793,6 +1880,93 @@ mod tests {
             assert_eq!(a.solidity, b.solidity);
             assert_eq!(a.estimated, b.estimated);
         }
+    }
+
+    #[test]
+    fn touching_circles_are_counted_as_exactly_two() {
+        let mut img = white(240, 200);
+        circle(&mut img, 100, 100, 12, [30, 30, 30, 255]);
+        circle(&mut img, 124, 100, 12, [30, 30, 30, 255]);
+        let result = analyze(
+            &img,
+            &Params {
+                min_d: 5.0,
+                exclude_border: false,
+                ..Default::default()
+            },
+        )
+        .expect("analysis");
+        assert_eq!(result.blobs.len(), 2, "blobs={}", result.blobs.len());
+        assert!(result.blobs.iter().all(|blob| blob.neighbor_contact));
+    }
+
+    #[test]
+    fn uneven_background_keeps_three_circles() {
+        let mut img = RgbaImage::from_fn(320, 240, |x, y| {
+            let value = (95.0 + x as f32 / 320.0 * 110.0 - y as f32 / 240.0 * 30.0)
+                .clamp(0.0, 255.0) as u8;
+            Rgba([value, value, value, 255])
+        });
+        for (x, y) in [(70, 80), (160, 120), (250, 165)] {
+            circle(&mut img, x, y, 13, [20, 20, 20, 255]);
+        }
+        let params = Params {
+            min_d: 5.0,
+            split: false,
+            flatten: true,
+            exclude_border: false,
+            ..Default::default()
+        };
+        let result = analyze(&img, &params).expect("analysis");
+        assert_eq!(result.blobs.len(), 3, "blobs={}", result.blobs.len());
+        assert!(result.threshold_otsu > 0.0 && result.threshold_otsu < 255.0);
+        assert!(result.threshold_triangle > 0.0 && result.threshold_triangle < 255.0);
+    }
+
+    #[test]
+    fn blurred_image_warns_and_keeps_the_three_real_objects() {
+        let mut img = white(320, 240);
+        for (x, y) in [(70, 80), (160, 120), (250, 165)] {
+            circle(&mut img, x, y, 13, [25, 25, 25, 255]);
+        }
+        let blurred = image::imageops::blur(&img, 3.0);
+        let params = Params {
+            min_d: 2.0,
+            min_round: 0.0,
+            min_solidity: 0.0,
+            split: false,
+            flatten: true,
+            exclude_border: false,
+            ..Default::default()
+        };
+        let result = analyze(&blurred, &params).expect("analysis");
+        assert_eq!(result.blobs.len(), 3, "blobs={}", result.blobs.len());
+        assert!(result.focus < 10.0, "focus={}", result.focus);
+        assert!(result.sharpness_warning.is_some());
+    }
+
+    #[test]
+    fn default_splitting_prefers_one_object_over_an_artificial_cut() {
+        let mut img = white(240, 200);
+        circle(&mut img, 100, 100, 18, [30, 30, 30, 255]);
+        circle(&mut img, 124, 100, 18, [30, 30, 30, 255]);
+        let base = Params {
+            min_d: 5.0,
+            exclude_border: false,
+            split_sensitivity: 0.5,
+            ..Default::default()
+        };
+        let safe = analyze(&img, &base).expect("safe analysis");
+        assert_eq!(safe.blobs.len(), 1, "default should keep one uncertain object");
+        let forced = analyze(
+            &img,
+            &Params {
+                split_sensitivity: 1.0,
+                ..base
+            },
+        )
+        .expect("forced analysis");
+        assert_eq!(forced.blobs.len(), 2, "high sensitivity should split");
     }
 
     #[test]

@@ -9,15 +9,16 @@ pub fn csv(
     unit: &str,
     group_name: &str,
     states: &[ReviewState],
+    reasons: &[Vec<String>],
     times: &[Option<u64>],
 ) -> Result<(), String> {
     let en = crate::text::lang() == crate::text::Lang::En;
     let mut out = String::new();
     out.push('\u{FEFF}');
     out.push_str(if en {
-        "No;X;Y;Diameter;Feret_min;Feret_max;Perimeter;Area;Roundness;Solidity;Aspect;Mean;Maximum;Integrated;Group;Cluster;Estimated;Unit;Review;Review_time\r\n"
+        "No;X;Y;Diameter;Feret_min;Feret_max;Perimeter;Area;Roundness;Solidity;Aspect;Mean;Maximum;Integrated;Group;Cluster;Estimated;Neighbor_contact;Uncertainty;Unit;Review;Review_time\r\n"
     } else {
-        "Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Cluster;Schaetzung;Einheit;Pruefung;Pruefzeit\r\n"
+        "Nr;X;Y;Durchmesser;Feret_min;Feret_max;Umfang;Flaeche;Rundheit;Soliditaet;Seitenverhaeltnis;Mittelwert;Maximum;Integriert;Gruppe;Cluster;Schaetzung;Nachbarkontakt;Unsicherheit;Einheit;Pruefung;Pruefzeit\r\n"
     });
     for blob in blobs {
         let roundness = if blob.estimated {
@@ -31,7 +32,7 @@ pub fn csv(
             fmt_num(blob.solidity, 3)
         };
         out.push_str(&format!(
-            "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
+            "{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{};{}\r\n",
             blob.id,
             fmt_num(blob.cx * factor, 3),
             fmt_num(blob.cy * factor, 3),
@@ -49,6 +50,13 @@ pub fn csv(
             csv_text(group_name),
             blob.group,
             if blob.estimated { 1 } else { 0 },
+            if blob.neighbor_contact { 1 } else { 0 },
+            csv_text(
+                &reasons
+                    .get(blob.id)
+                    .map(|items| items.join(" | "))
+                    .unwrap_or_default()
+            ),
             unit,
             review_state(states, blob.id, en),
             review_time(times, blob.id)
@@ -237,6 +245,7 @@ pub fn xlsx_objects(
     unit: &str,
     group_name: &str,
     states: &[ReviewState],
+    reasons: &[Vec<String>],
     times: &[Option<u64>],
 ) -> Result<(), String> {
     let en = crate::text::lang() == crate::text::Lang::En;
@@ -260,6 +269,8 @@ pub fn xlsx_objects(
             "Group".into(),
             "Cluster".into(),
             "Estimated".into(),
+            "Neighbor_contact".into(),
+            "Uncertainty".into(),
             "Unit".into(),
             "Review".into(),
             "Review_time".into(),
@@ -284,6 +295,8 @@ pub fn xlsx_objects(
             "Gruppe".into(),
             "Cluster".into(),
             "Schaetzung".into(),
+            "Nachbarkontakt".into(),
+            "Unsicherheit".into(),
             "Einheit".into(),
             "Prüfung".into(),
             "Prüfzeit".into(),
@@ -317,6 +330,13 @@ pub fn xlsx_objects(
             crate::xlsx::Cell::Text(group_name.to_string()),
             crate::xlsx::Cell::Number(blob.group as f64),
             crate::xlsx::Cell::Number(if blob.estimated { 1.0 } else { 0.0 }),
+            crate::xlsx::Cell::Number(if blob.neighbor_contact { 1.0 } else { 0.0 }),
+            crate::xlsx::Cell::Text(
+                reasons
+                    .get(blob.id)
+                    .map(|items| items.join(" | "))
+                    .unwrap_or_default(),
+            ),
             crate::xlsx::Cell::Text(unit.to_string()),
             crate::xlsx::Cell::Text(review_state(states, blob.id, en).to_string()),
             crate::xlsx::Cell::Text(review_time(times, blob.id)),
@@ -444,6 +464,7 @@ mod tests {
             integrated_intensity: 100.0,
             border: false,
             estimated: false,
+            neighbor_contact: false,
             group: 0,
         }
     }
@@ -482,6 +503,7 @@ mod tests {
             "A",
             &[],
             &[],
+            &[],
         )
         .expect("xlsx");
         let bytes = std::fs::read(&path).expect("read");
@@ -511,6 +533,7 @@ mod tests {
             "px",
             "A",
             &states,
+            &[],
             &times,
         )
         .expect("objects csv");

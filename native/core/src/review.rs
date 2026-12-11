@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewReason {
     Split,
+    Touching,
     Border,
-    NearSizeLimit,
+    TooSmall,
+    TooBig,
     ShapeLimit,
     LowContrast,
     /// Reserved for image-level warnings. The review function reports these in
@@ -24,8 +26,10 @@ impl ReviewReason {
     pub fn code(self) -> &'static str {
         match self {
             Self::Split => "split",
+            Self::Touching => "touching",
             Self::Border => "border",
-            Self::NearSizeLimit => "near_size",
+            Self::TooSmall => "too_small",
+            Self::TooBig => "too_big",
             Self::ShapeLimit => "shape",
             Self::LowContrast => "low_contrast",
             Self::ImageWarning => "image_warning",
@@ -35,8 +39,10 @@ impl ReviewReason {
     pub fn de(self) -> &'static str {
         match self {
             Self::Split => "Geteiltes Objekt",
+            Self::Touching => "Berührt Nachbar",
             Self::Border => "Am Bildrand",
-            Self::NearSizeLimit => "Nahe an der Größengrenze",
+            Self::TooSmall => "Zu klein (Grenzfall)",
+            Self::TooBig => "Zu groß (Grenzfall)",
             Self::ShapeLimit => "Nahe an der Formgrenze",
             Self::LowContrast => "Schwacher Kontrast",
             Self::ImageWarning => "Bildwarnung",
@@ -46,8 +52,10 @@ impl ReviewReason {
     pub fn en(self) -> &'static str {
         match self {
             Self::Split => "Split object",
+            Self::Touching => "Touches neighbour",
             Self::Border => "At image edge",
-            Self::NearSizeLimit => "Near size limit",
+            Self::TooSmall => "Too small (borderline)",
+            Self::TooBig => "Too big (borderline)",
             Self::ShapeLimit => "Near shape limit",
             Self::LowContrast => "Low contrast",
             Self::ImageWarning => "Image warning",
@@ -57,8 +65,10 @@ impl ReviewReason {
     fn score(self) -> f32 {
         match self {
             Self::Split => 0.40,
+            Self::Touching => 0.35,
             Self::Border => 0.25,
-            Self::NearSizeLimit => 0.20,
+            Self::TooSmall => 0.25,
+            Self::TooBig => 0.25,
             Self::ShapeLimit => 0.20,
             Self::LowContrast => 0.20,
             Self::ImageWarning => 0.10,
@@ -206,6 +216,9 @@ pub fn review(
     if let Some(warning) = &result.polarity_warning {
         image_warnings.push(warning.clone());
     }
+    if let Some(warning) = &result.sharpness_warning {
+        image_warnings.push(warning.clone());
+    }
     if let Some(uniformity) = uniformity {
         if let Some(warning) = &uniformity.warning {
             image_warnings.push(warning.clone());
@@ -249,17 +262,20 @@ fn reasons(blob: &Blob, result: &AnalysisResult, params: &Params) -> Vec<ReviewR
     if blob.estimated {
         add(ReviewReason::Split);
     }
+    if blob.neighbor_contact {
+        add(ReviewReason::Touching);
+    }
     if blob.border && !params.exclude_border {
         add(ReviewReason::Border);
     }
 
     let min_d = params.min_d.max(0.0);
-    let near_min = min_d > 0.0 && blob.d_eq >= min_d && blob.d_eq <= min_d * 1.12;
+    if min_d > 0.0 && blob.d_eq <= min_d * 1.12 {
+        add(ReviewReason::TooSmall);
+    }
     let max_d = params.max_d;
-    let near_max =
-        max_d.is_finite() && max_d > 0.0 && blob.d_eq <= max_d && blob.d_eq >= max_d * 0.88;
-    if near_min || near_max {
-        add(ReviewReason::NearSizeLimit);
+    if max_d.is_finite() && max_d > 0.0 && blob.d_eq >= max_d * 0.88 {
+        add(ReviewReason::TooBig);
     }
 
     let near_round = params.min_round > 0.0 && (blob.roundness - params.min_round).abs() <= 0.04;
@@ -303,6 +319,7 @@ mod tests {
             integrated_intensity: mean * 100.0,
             border: false,
             estimated: false,
+            neighbor_contact: false,
             group: 0,
         }
     }
@@ -314,9 +331,13 @@ mod tests {
             blobs,
             mask: Vec::new(),
             threshold: 50.0,
+            threshold_otsu: 50.0,
+            threshold_triangle: 48.0,
             threshold_method: Method::Otsu,
             polarity: Polarity::Dark,
             polarity_warning: None,
+            focus: 100.0,
+            sharpness_warning: None,
             split_count: 0,
             counts: Counts::default(),
             tiles: 1,
@@ -355,6 +376,17 @@ mod tests {
     }
 
     #[test]
+    fn touching_objects_are_flagged_even_without_a_split() {
+        let mut candidate = blob(1, 20.0, 0.9, 0.95, 120.0);
+        candidate.neighbor_contact = true;
+        let report = review(&result(vec![candidate]), &params(), None);
+        assert_eq!(report.uncertain.len(), 1);
+        assert!(report.uncertain[0]
+            .reasons
+            .contains(&ReviewReason::Touching));
+    }
+
+    #[test]
     fn border_objects_are_only_uncertain_when_they_are_kept() {
         let mut candidate = blob(1, 20.0, 0.9, 0.95, 120.0);
         candidate.border = true;
@@ -383,9 +415,12 @@ mod tests {
             None,
         );
         assert_eq!(report.uncertain.len(), 2);
-        for candidate in report.uncertain {
-            assert!(candidate.reasons.contains(&ReviewReason::NearSizeLimit));
-        }
+        assert!(report.uncertain[0]
+            .reasons
+            .contains(&ReviewReason::TooSmall));
+        assert!(report.uncertain[1]
+            .reasons
+            .contains(&ReviewReason::TooBig));
     }
 
     #[test]

@@ -8,6 +8,22 @@ use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use std::io::Write;
 use std::path::Path;
 
+#[derive(Clone, Debug, Default)]
+pub struct FijiComparison {
+    pub name: String,
+    pub own_count: usize,
+    pub fiji_count: usize,
+    pub own_median_d: f32,
+    pub fiji_median_d: f32,
+    pub own_p10_d: f32,
+    pub own_p90_d: f32,
+    pub fiji_p10_d: f32,
+    pub fiji_p90_d: f32,
+    pub own_median_area: f32,
+    pub fiji_median_area: f32,
+    pub unit: String,
+}
+
 #[derive(Default)]
 pub struct ReportExtras {
     pub comparison: Option<Comparison>,
@@ -37,6 +53,14 @@ pub struct ReportExtras {
     pub q3_a: f32,
     pub q1_b: f32,
     pub q3_b: f32,
+    /// Values from the loaded Fiji CSV on the same image.
+    pub fiji: Option<FijiComparison>,
+    /// The blur warning belongs in the report, not only on screen.
+    pub sharpness_warning: Option<String>,
+    /// Selected threshold, Otsu suggestion and Triangle suggestion.
+    pub threshold_values: Option<(f32, f32, f32)>,
+    /// Reasons of open review candidates, with their counts.
+    pub review_reasons: Vec<(String, usize)>,
 }
 
 pub fn pdf(
@@ -161,6 +185,24 @@ pub fn pdf(
         params.min_round,
         params.min_solidity
     ));
+    lines.push(lf!(
+        "Hintergrundabzug: {} | Trennschärfe: {:.2}",
+        "Background correction: {} | split sensitivity: {:.2}",
+        if params.flatten { "ja" } else { "nein" },
+        params.split_sensitivity.clamp(0.0, 1.0)
+    ));
+    if let Some((selected, otsu, triangle)) = extras.threshold_values {
+        lines.push(lf!(
+            "Schwellenwerte: gewählt {:.0} | Vorschlag Otsu {:.0} | Triangle {:.0}",
+            "Threshold values: selected {:.0} | Otsu proposal {:.0} | Triangle {:.0}",
+            selected,
+            otsu,
+            triangle
+        ));
+    }
+    if let Some(warning) = &extras.sharpness_warning {
+        lines.push(lf!("Schärfewarnung: {}", "Sharpness warning: {}", warning));
+    }
     lines.push(String::new());
     lines.push(lf!("Objekte: {}", "Objects: {}", stats.count));
     if let Some(review) = extras.review {
@@ -195,6 +237,44 @@ pub fn pdf(
         stats.coverage_percent,
         stats.density_per_mm2
     ));
+    if !extras.review_reasons.is_empty() {
+        let reasons = extras
+            .review_reasons
+            .iter()
+            .map(|(label, count)| format!("{label} {count}"))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        lines.push(lf!(
+            "Offene Prüfgründe: {}",
+            "Open review reasons: {}",
+            reasons
+        ));
+    }
+    if let Some(fiji) = &extras.fiji {
+        let unit = &fiji.unit;
+        lines.push(lf!(
+            "Fiji-Abgleich ({}): Objekte analizez {} / Fiji {} | D_eq Median {:.2} / {:.2} {} | D10–D90 {:.2}–{:.2} / {:.2}–{:.2} {} | Fläche Median {:.1} / {:.1} {}²",
+            "Fiji comparison ({}): objects analizez {} / Fiji {} | D_eq median {:.2} / {:.2} {} | D10–D90 {:.2}–{:.2} / {:.2}–{:.2} {} | area median {:.1} / {:.1} {}²",
+            fiji.name,
+            fiji.own_count,
+            fiji.fiji_count,
+            fiji.own_median_d,
+            fiji.fiji_median_d,
+            unit,
+            fiji.own_p10_d,
+            fiji.own_p90_d,
+            fiji.fiji_p10_d,
+            fiji.fiji_p90_d,
+            unit,
+            fiji.own_median_area,
+            fiji.fiji_median_area,
+            unit
+        ));
+        lines.push(lf!(
+            "Hinweis: Das Fiji-Makro liefert Segmente, keine Tropfen. Die Zahlen sind ein Differenzbericht, keine Übereinstimmungsbescheinigung.",
+            "Note: the Fiji macro returns segments, not droplets. The numbers are a difference report, not a certificate of agreement."
+        ));
+    }
     if let Some(qc) = qc {
         let warnings = if qc.flags.is_empty() {
             lf!("keine Warnung", "no warning").to_string()
@@ -723,6 +803,53 @@ mod tests {
         assert!(data.windows(8).any(|window| window == b"/Count 2"));
         assert!(data.windows(11).any(|window| window == b"Statistik u"));
         assert!(data.windows(4).any(|window| window == b"/Im2"));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn report_contains_fiji_comparison_thresholds_and_sharpness_warning() {
+        let image = RgbaImage::from_pixel(20, 20, Rgba([250, 250, 250, 255]));
+        let stats = ImageStats::default();
+        let extras = ReportExtras {
+            fiji: Some(FijiComparison {
+                name: "Fiji-Lauf".to_string(),
+                own_count: 95,
+                fiji_count: 712,
+                own_median_d: 6.1,
+                fiji_median_d: 5.17,
+                own_p10_d: 4.0,
+                own_p90_d: 9.0,
+                fiji_p10_d: 3.0,
+                fiji_p90_d: 8.0,
+                own_median_area: 30.0,
+                fiji_median_area: 24.0,
+                unit: "px".to_string(),
+            }),
+            sharpness_warning: Some("Blurred test image".to_string()),
+            threshold_values: Some((57.0, 57.0, 125.0)),
+            review_reasons: vec![("Rand".to_string(), 2)],
+            ..Default::default()
+        };
+        let path = std::env::temp_dir()
+            .join(format!("analizez-report-fiji-{}.pdf", std::process::id()));
+        pdf(
+            &path,
+            "test.png",
+            &image,
+            &[],
+            &stats,
+            &Params::default(),
+            1.0,
+            None,
+            "Testmethoden.",
+            Lang::De,
+            &extras,
+        )
+        .expect("pdf");
+        let data = std::fs::read(&path).expect("read pdf");
+        assert!(data.windows(13).any(|window| window == b"Fiji-Abgleich"));
+        assert!(data.windows(14).any(|window| window == b"Schwellenwerte"));
+        assert!(data.windows(18).any(|window| window == b"Blurred test image"));
         let _ = std::fs::remove_file(path);
     }
 

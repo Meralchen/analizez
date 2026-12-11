@@ -3,7 +3,7 @@ use analizez_core::{
 };
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, FontId, Frame, Layout, Pos2, Rect, RichText,
-    ScrollArea, Sense, Stroke, TextureHandle, TextureOptions, Ui,
+    Sense, Stroke, TextureHandle, TextureOptions, Ui,
 };
 use image::{Rgba, RgbaImage};
 
@@ -75,6 +75,22 @@ pub struct ImageState {
     pub channel_tex: Option<TextureHandle>,
     /// One-shot request from the object table to scroll to a blob.
     pub focus_request: Option<usize>,
+    /// Pan offset in screen points, relative to the centered image.
+    pub pan: egui::Vec2,
+    /// Undo stack for zoom-to-object steps: (zoom percent, pan).
+    pub view_history: Vec<(f32, egui::Vec2)>,
+    /// Fit the image to the viewport on the next frame.
+    pub fit_pending: bool,
+    /// Absolute zoom request in percent, applied around the viewport center.
+    pub zoom_request: Option<f32>,
+    /// Pop one zoom step on the next frame (Backspace or the Back button).
+    pub back_request: bool,
+    /// Hand tool active: a primary drag pans instead of editing ROIs.
+    pub pan_tool: bool,
+    /// A pan drag is in progress.
+    pub panning: bool,
+    /// Show the first-use zoom hint until the user zooms or pans.
+    pub zoom_hint: bool,
     /// Two points of the free line profile, in full-resolution pixels.
     pub profile_points: Vec<Pos2>,
     pub profile_pick: bool,
@@ -205,11 +221,41 @@ impl ImageState {
         status: &str,
         blind: bool,
         display: Option<&TextureHandle>,
-    ) {
-        let stage_bg = Color32::from_rgb(12, 17, 16);
-        Frame::none().fill(stage_bg).show(ui, |ui| {
-            ui.visuals_mut().override_text_color = Some(Color32::from_rgb(226, 232, 224));
-            ui.add_space(8.0);
+    ) -> f32 {
+        Frame::none()
+            .fill(crate::design::STAGE_BG)
+            .stroke(Stroke::new(1.0, crate::design::STAGE_BORDER))
+            .rounding(egui::Rounding::same(crate::design::RADIUS_LG))
+            .inner_margin(egui::Margin::same(crate::design::SPACE_3))
+            .show(ui, |ui| {
+            ui.visuals_mut().override_text_color = Some(crate::design::STAGE_TEXT);
+            ui.add_space(crate::design::SPACE_1);
+            let available = ui.available_size();
+            let stage_height = (available.y * 0.74).clamp(280.0, 620.0);
+            let viewport_w = (available.x - 8.0).max(40.0);
+            let viewport_h = (stage_height - 8.0).max(40.0);
+            let fit = (viewport_w / self.original.0.max(1) as f32)
+                .min(viewport_h / self.original.1.max(1) as f32)
+                .max(0.001);
+            let fit_zoom = (fit * 100.0).clamp(1.0, 1600.0);
+            let mut zoom = zoom.clamp(1.0, 1600.0);
+            if self.fit_pending {
+                zoom = fit_zoom;
+                self.pan = egui::Vec2::ZERO;
+                self.fit_pending = false;
+            }
+            if let Some(target) = self.zoom_request.take() {
+                let target = target.clamp(1.0, 1600.0);
+                self.pan *= target / zoom;
+                zoom = target;
+            }
+            if self.back_request {
+                self.back_request = false;
+                if let Some((z, p)) = self.view_history.pop() {
+                    zoom = z.clamp(1.0, 1600.0);
+                    self.pan = p;
+                }
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if blind {
@@ -217,8 +263,9 @@ impl ImageState {
                     } else {
                         &self.name
                     })
+                    .size(14.5)
                     .strong()
-                    .color(Color32::from_rgb(226, 232, 224)),
+                    .color(crate::design::STAGE_TEXT),
                 );
                 ui.label(
                     RichText::new(tf!(
@@ -230,40 +277,218 @@ impl ImageState {
                         self.image.height()
                     ))
                     .monospace()
-                    .small()
-                    .color(Color32::from_rgb(168, 180, 172)),
+                    .size(crate::design::FONT_SMALL)
+                    .color(crate::design::STAGE_MUTED),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{:.0} %", zoom * 100.0)).monospace());
-                });
             });
-            ui.add_space(6.0);
+            let button_text = crate::design::STAGE_TEXT;
+            ui.scope(|ui| {
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = crate::design::STAGE_PANEL;
+                ui.visuals_mut().widgets.inactive.bg_fill = crate::design::STAGE_PANEL;
+                ui.visuals_mut().widgets.inactive.bg_stroke =
+                    Stroke::new(1.0, crate::design::STAGE_BORDER);
+                ui.visuals_mut().widgets.inactive.fg_stroke.color = crate::design::STAGE_TEXT;
+                ui.visuals_mut().widgets.hovered.weak_bg_fill =
+                    Color32::from_rgb(33, 41, 37);
+                ui.visuals_mut().widgets.hovered.bg_fill = Color32::from_rgb(33, 41, 37);
+                ui.visuals_mut().widgets.hovered.fg_stroke.color = Color32::WHITE;
+                ui.visuals_mut().widgets.active.weak_bg_fill =
+                    crate::design::palette(true).accent_soft;
+                ui.visuals_mut().widgets.active.fg_stroke.color = Color32::WHITE;
+            ui.horizontal(|ui| {
+                if ui
+                    .small_button(RichText::new("−").color(button_text))
+                    .on_hover_text(crate::text::t("Verkleinern (−)"))
+                    .clicked()
+                {
+                    let target = (zoom / 1.25).clamp(1.0, 1600.0);
+                    self.pan *= target / zoom;
+                    zoom = target;
+                    self.zoom_hint = false;
+                }
+                if ui
+                    .small_button(RichText::new("+").color(button_text))
+                    .on_hover_text(crate::text::t("Vergrößern (+)"))
+                    .clicked()
+                {
+                    let target = (zoom * 1.25).clamp(1.0, 1600.0);
+                    self.pan *= target / zoom;
+                    zoom = target;
+                    self.zoom_hint = false;
+                }
+                if ui
+                    .button(RichText::new(crate::text::t("Einpassen")).color(button_text))
+                    .on_hover_text(crate::text::t("0: Bild einpassen"))
+                    .clicked()
+                {
+                    zoom = fit_zoom;
+                    self.pan = egui::Vec2::ZERO;
+                    self.zoom_hint = false;
+                }
+                if ui
+                    .button(RichText::new("100 %").color(button_text))
+                    .on_hover_text(crate::text::t("1: Originalgröße"))
+                    .clicked()
+                {
+                    let target = 100.0;
+                    self.pan *= target / zoom;
+                    zoom = target;
+                    self.zoom_hint = false;
+                }
+                let hand = egui::Button::new(
+                    RichText::new(crate::text::t("Hand"))
+                        .color(Color32::from_rgb(226, 232, 224)),
+                )
+                .fill(if self.pan_tool {
+                    crate::design::ACCENT
+                } else {
+                    crate::design::STAGE_PANEL
+                })
+                .stroke(Stroke::new(1.0, crate::design::STAGE_BORDER));
+                if ui
+                    .add(hand)
+                    .on_hover_text(crate::text::t("Ziehen verschiebt das Bild"))
+                    .clicked()
+                {
+                    self.pan_tool = !self.pan_tool;
+                    if self.pan_tool {
+                        self.roi_tool = None;
+                        self.roi_freehand_clear();
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        !self.view_history.is_empty(),
+                        egui::Button::new(
+                            RichText::new(crate::text::t("Zurück")).color(button_text),
+                        ),
+                    )
+                    .on_hover_text(crate::text::t("Letzten Zoom-Schritt zurück (Rücktaste)"))
+                    .clicked()
+                {
+                    if let Some((z, p)) = self.view_history.pop() {
+                        zoom = z.clamp(1.0, 1600.0);
+                        self.pan = p;
+                        self.zoom_hint = false;
+                    }
+                }
+            });
+            });
+            if self.zoom_hint {
+                ui.label(
+                    RichText::new(crate::text::t(
+                        "Mausrad zum Zoomen · Ziehen zum Verschieben",
+                    ))
+                    .size(crate::design::FONT_SMALL)
+                    .color(crate::design::STAGE_MUTED),
+                );
+            }
+            ui.add_space(crate::design::SPACE_2);
 
-            let available = ui.available_size();
-            let stage_height = (available.y * 0.74).clamp(280.0, 620.0);
-            let preview = self.texture.size();
-            let fit = ((available.x - 8.0) / preview[0] as f32)
-                .min((stage_height - 8.0) / preview[1] as f32)
-                .max(0.02);
-            let scale = fit * zoom;
-            let to_screen = scale * self.preview_scale;
-            let size = egui::vec2(preview[0] as f32 * scale, preview[1] as f32 * scale);
+            let (response, painter) = ui.allocate_painter(
+                egui::vec2(viewport_w, stage_height),
+                Sense::click_and_drag(),
+            );
+            let viewport = response.rect;
 
-            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ScrollArea::both()
-                .id_salt("stage-image")
-                .max_height(stage_height)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    let offset = ((ui.available_width() - size.x) * 0.5).max(0.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(offset);
-                        self.draw_stage_image(
-                            ui, blobs, show_mask, show_cloud, show_ids, display, size, to_screen,
-                            uv,
-                        );
-                    });
+            if response.hovered() {
+                let smooth = ui.input(|input| input.smooth_scroll_delta.y);
+                let wheel = ui.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .filter_map(|event| match event {
+                            egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
+                                egui::MouseWheelUnit::Line => delta.y * 50.0,
+                                egui::MouseWheelUnit::Point => delta.y,
+                                egui::MouseWheelUnit::Page => delta.y * 500.0,
+                            }),
+                            _ => None,
+                        })
+                        .sum::<f32>()
                 });
+                let scroll = if smooth.abs() > 0.01 { smooth } else { wheel };
+                if scroll.abs() > 0.01 {
+                    let old = zoom;
+                    let target = (zoom * (scroll * 0.0025).exp()).clamp(1.0, 1600.0);
+                    if let Some(pointer) = response.hover_pos() {
+                        let rel = pointer - viewport.center();
+                        let image_point = (rel - self.pan) / (old / 100.0).max(0.0001);
+                        self.pan = rel - image_point * (target / 100.0);
+                    }
+                    zoom = target;
+                    self.zoom_hint = false;
+                }
+            }
+
+            if let Some(id) = self.focus_request.take() {
+                if let Some(blob) = blobs.iter().find(|blob| blob.id == id) {
+                    self.view_history.push((zoom, self.pan));
+                    self.center_on_blob(blob, &mut zoom, viewport);
+                }
+            }
+
+            if response.double_clicked() && self.roi_tool.is_none() && !self.pan_tool {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    let center = egui::vec2(
+                        self.original.0 as f32 * 0.5,
+                        self.original.1 as f32 * 0.5,
+                    );
+                    let scale = (zoom / 100.0).max(0.0001);
+                    let point = egui::pos2(
+                        center.x + (pointer.x - viewport.center().x - self.pan.x) / scale,
+                        center.y + (pointer.y - viewport.center().y - self.pan.y) / scale,
+                    );
+                    if let Some(id) = blob_at(blobs, point) {
+                        if let Some(blob) = blobs.iter().find(|blob| blob.id == id) {
+                            self.view_history.push((zoom, self.pan));
+                            self.center_on_blob(blob, &mut zoom, viewport);
+                            self.selected = Some(id);
+                        }
+                    }
+                }
+            }
+
+            let to_screen = zoom / 100.0;
+            let size = egui::vec2(self.original.0 as f32, self.original.1 as f32) * to_screen;
+            let max_x = ((size.x - viewport.width()) * 0.5).max(0.0);
+            let max_y = ((size.y - viewport.height()) * 0.5).max(0.0);
+            self.pan.x = self.pan.x.clamp(-max_x, max_x);
+            self.pan.y = self.pan.y.clamp(-max_y, max_y);
+            let image_rect = Rect::from_center_size(viewport.center() + self.pan, size);
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            let clipped = painter.with_clip_rect(viewport);
+            self.draw_stage_image(
+                ui,
+                &response,
+                &clipped,
+                image_rect,
+                viewport,
+                blobs,
+                show_mask,
+                show_cloud,
+                show_ids,
+                display,
+                to_screen,
+                uv,
+            );
+
+            let badge = Rect::from_min_size(
+                viewport.right_top() + egui::vec2(-92.0, 8.0),
+                egui::vec2(84.0, 24.0),
+            );
+            painter.rect_filled(
+                badge,
+                egui::Rounding::same(6.0),
+                Color32::from_black_alpha(150),
+            );
+            painter.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                format!("{:.0} %", zoom),
+                FontId::monospace(12.0),
+                Color32::from_rgb(240, 244, 238),
+            );
 
             ui.add_space(6.0);
             ui.add(egui::Label::new(RichText::new(status).small()).selectable(false));
@@ -273,34 +498,41 @@ impl ImageState {
                 ui.colored_label(Color32::from_rgb(86, 200, 232), crate::text::t("Wolke"));
             });
             ui.add_space(6.0);
-        });
+            zoom
+        })
+        .inner
+    }
+
+    fn center_on_blob(&mut self, blob: &Blob, zoom: &mut f32, viewport: Rect) {
+        let target = (viewport.width().min(viewport.height()) * 0.32
+            / blob.d_eq.max(1.0))
+            .clamp(0.01, 16.0);
+        let new_zoom = (target * 100.0).clamp(1.0, 1600.0);
+        *zoom = new_zoom;
+        let dx = blob.cx - self.original.0 as f32 * 0.5;
+        let dy = blob.cy - self.original.1 as f32 * 0.5;
+        self.pan = egui::vec2(-dx, -dy) * (new_zoom / 100.0);
+        self.zoom_hint = false;
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw_stage_image(
         &mut self,
-        ui: &mut Ui,
+        _ui: &mut Ui,
+        response: &egui::Response,
+        painter: &egui::Painter,
+        rect: Rect,
+        _viewport: Rect,
         blobs: &[Blob],
         show_mask: bool,
         show_cloud: bool,
         show_ids: bool,
         display: Option<&TextureHandle>,
-        size: egui::Vec2,
         to_screen: f32,
         uv: Rect,
     ) {
-        let (response, painter) = ui.allocate_painter(size, Sense::click_and_drag());
-        let rect = response.rect;
         let texture_id = display.unwrap_or(&self.texture).id();
         painter.image(texture_id, rect, uv, Color32::WHITE);
-
-        if let Some(id) = self.focus_request.take() {
-            if let Some(blob) = blobs.iter().find(|blob| blob.id == id) {
-                let center = rect.min + egui::vec2(blob.cx * to_screen, blob.cy * to_screen);
-                let target = Rect::from_center_size(center, egui::vec2(96.0, 96.0));
-                ui.scroll_to_rect(target, Some(Align::Center));
-            }
-        }
 
         if show_mask {
             if let Some(texture) = &self.mask_tex {
@@ -481,7 +713,10 @@ impl ImageState {
         };
         let handle_tolerance = 10.0 / to_screen.max(0.01);
         if response.drag_started() {
-            if let Some(pointer) = response.interact_pointer_pos() {
+            if self.pan_tool || self.roi_tool.is_none() {
+                self.panning = true;
+                self.zoom_hint = false;
+            } else if let Some(pointer) = response.interact_pointer_pos() {
                 let point = pointer_to_image(pointer);
                 if self.roi_tool == Some(RoiTool::Rect) || self.roi_tool == Some(RoiTool::Ellipse) {
                     self.roi_draft = Some((point, point));
@@ -520,7 +755,9 @@ impl ImageState {
             }
         }
         if response.dragged() {
-            if let Some(pointer) = response.interact_pointer_pos() {
+            if self.panning {
+                self.pan += response.drag_delta();
+            } else if let Some(pointer) = response.interact_pointer_pos() {
                 let point = pointer_to_image(pointer);
                 if let Some(drag) = &self.roi_drag {
                     let dx = point.x - drag.start.x;
@@ -541,6 +778,7 @@ impl ImageState {
             }
         }
         if response.drag_stopped() {
+            self.panning = false;
             if let Some(drag) = self.roi_drag.take() {
                 self.roi_areas[drag.index] =
                     self.rois[drag.index].area_px(self.original.0, self.original.1);
@@ -572,7 +810,7 @@ impl ImageState {
                 }
             }
         }
-        if response.clicked() {
+        if response.clicked() && !self.pan_tool {
             if let Some(pointer) = response.interact_pointer_pos() {
                 let point = pointer_to_image(pointer);
                 if self.profile_pick {

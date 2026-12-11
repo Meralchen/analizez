@@ -142,19 +142,11 @@ jobs:
           cargo build --release --manifest-path native/Cargo.toml -p analizez --features console
           Copy-Item -LiteralPath "native/target/release/analizez.exe" -Destination "dist/analizez-windows-x86_64-console.exe"
           Copy-Item -LiteralPath "docs/handbuch/analizez-handbuch.pdf" -Destination "dist/analizez-handbuch.pdf"
-          Copy-Item -LiteralPath "shots/native/16-objekttabelle.png" -Destination "dist/objekttabelle.png"
-          Copy-Item -LiteralPath "shots/native/17-kanalansicht.png" -Destination "dist/kanalansicht.png"
-          Copy-Item -LiteralPath "shots/native/12-english.png" -Destination "dist/sprachschalter.png"
-          Copy-Item -LiteralPath "shots/native/18-analyse-v0p.png" -Destination "dist/beispiel.png"
-          Copy-Item -LiteralPath "shots/native/20-schwellen.png" -Destination "dist/schwellen.png"
-          Copy-Item -LiteralPath "shots/native/21-kolokalisation.png" -Destination "dist/kolokalisation.png"
-          Copy-Item -LiteralPath "shots/native/22-hilfe.png" -Destination "dist/hilfe.png"
-          Copy-Item -LiteralPath "shots/native/23-dunkel.png" -Destination "dist/dunkel.png"
-          Copy-Item -LiteralPath "shots/native/24-fenster-hell.png" -Destination "dist/fenster-hell.png"
-          Copy-Item -LiteralPath "shots/native/25-fenster-dunkel.png" -Destination "dist/fenster-dunkel.png"
-          Copy-Item -LiteralPath "shots/native/26-assistent-1.png" -Destination "dist/assistent-1.png"
-          Copy-Item -LiteralPath "shots/native/27-assistent-2.png" -Destination "dist/assistent-2.png"
-          Copy-Item -LiteralPath "shots/native/28-pruefliste.png" -Destination "dist/pruefliste.png"
+          Copy-Item -LiteralPath "docs/screenshots/etappe6-01-haupt-hell.png" -Destination "dist/haupt-hell.png"
+          Copy-Item -LiteralPath "docs/screenshots/etappe6-07-haupt-dunkel.png" -Destination "dist/haupt-dunkel.png"
+          Copy-Item -LiteralPath "docs/screenshots/etappe6-12-onboarding.png" -Destination "dist/onboarding.png"
+          Copy-Item -LiteralPath "docs/screenshots/etappe6-03-auswertung-vier.png" -Destination "dist/auswertung.png"
+          Copy-Item -LiteralPath "docs/screenshots/etappe6-02-pruefliste-filter.png" -Destination "dist/pruefliste.png"
           Get-ChildItem -Path dist
 
       - name: Release erstellen
@@ -166,37 +158,56 @@ jobs:
           body: |
             ## analizez Alpha v${{ steps.version.outputs.version }}
 
-            Fettkugeln und Partikel in Mikroskopbildern messen.
+            Fettkugeln und Partikel in Mikroskopbildern messen. Ruhiger, klarer und mit
+            Belegen für die Auswertung.
 
-            ### Neu in dieser Alpha
+            ### Neu seit v0.r
 
-            - **Bild verbessern:** Schärfen mit Regler, Entrauschen in zwei Stufen und ein Differenzbild als reine Vorschau. Messung und Export nutzen immer das Originalbild.
-            - **Lernen aus der Prüfliste:** Entscheidungen bauen ein einfaches Modell aus Durchmesser, Rundheit, Solidität und Helligkeit. Es sortiert neue Kandidaten vor und löscht nichts. Schalter, Anzahl und Zurücksetzen stehen links.
-            - **Prüfung im Export:** CSV und Excel tragen die Spalten Prüfung (sicher, bestätigt, aussortiert, offen) und Prüfzeit.
-            - **Maßstab geprüft:** Fehlt der Maßstab, fragt die App nach dem Laden ausdrücklich nach und warnt im Bericht. Ohne Maßstab stehen alle Werte in Pixeln.
-            - **Neue Oberfläche:** dichte Arbeitsfläche mit Menüleiste, linken Panels, Bildfläche, Messpanel, Histogramm und Statuszeile. Helles und dunkles Design.
-            - **Neues Zeichen:** Logo in Fenster, Startassistent, Handbuch, Webseite und als Windows-Symbol in acht Größen.
-            - **Prüfliste:** unsichere Kandidaten werden markiert, nicht gelöscht. „Objekt“ bestätigt, „Kein Objekt“ sortiert aus. Nur sichere und bestätigte Objekte zählen.
-            - **Bericht:** PDF nennt sicher, bestätigt, aussortiert, offen und endgültig getrennt.
-            - **Sicherheit:** offene Kandidaten zählen nicht. Geteilte, randnahe, grenzwertige und kontrastschwache Objekte landen in der Prüfliste.
-            - Dazu die bewährten Werkzeuge: Kolokalisation, Schwellenvergleich, Linienprofil, Zeitreihe, Z-Stapel, Statistik, Projektdatei, Excel, Abbildung und Hilfe in Deutsch und Englisch.
+            - **Aufgeräumte Oberfläche:** Menü, linkes Arbeitspanel, Bild, Ergebnisleiste und
+              Statuszeile. Helles und dunkles Design. Das Logo bleibt in jeder Fenstergröße
+              vollständig sichtbar.
+            - **900 × 600 geprüft:** Die Mindestgröße ist bedienbar. Die Ergebnisleiste klappt
+              dort weg; Bild und Arbeitsschritte bleiben sichtbar.
+            - **Onboarding und Hilfe:** vier kurze Schritte beim ersten Start, eigener
+              Hilfe-Tab mit Suche und Glossar. Über „Erste Schritte wiederholen“ jederzeit
+              erneut aufrufbar.
+            - **Einfach-Modus:** Arbeit/Mehr und „Alle Parameter“ räumen die linke Leiste auf.
+              Die vier Auswertungswerkzeuge bleiben sichtbar.
+            - **Auswertung mit vier Karten:**
+              - Methoden-Absatz für die Publikation, Deutsch oder Englisch, kopieren oder als
+                Datei speichern.
+              - Reproduzierbarkeit mit Bildprüfsumme und Ergebnis-Fingerabdruck. Die Vorschau
+                sagt, ob ein geladenes Protokoll noch zum Lauf passt.
+              - Verteilung mit Kontrolle: Kontroll-CSV laden und beide Verteilungen
+                vergleichen.
+              - Fiji-Vergleich: CSV laden, Spalten zuordnen, Anzahl, Median, Differenz und
+                Bins je Seite sehen.
+            - **Erkennung:** Schwellenvergleich, Trennschärfe für die Wasserscheide und eine
+              Warnung bei ungleichmäßigem Hintergrund.
+            - **Prüfliste:** Filter nach Grund, klare Zählung von sicher, bestätigt,
+              aussortiert und offen. Nur sichere und bestätigte Objekte zählen.
+            - **Export:** Messwerte als CSV, echte Excel-Datei und PDF-Bericht. Optional über
+              einen Export-Pfad, wenn kein Dateidialog verfügbar ist. Projekt speichern und
+              laden geht ebenfalls über das Menü oder einen Pfad.
+            - **Handbuch:** neu geschrieben, kurze Sprache, neue Bilder aus einem Lauf, PDF
+              neben dem Programm.
 
             ### Windows
 
             - `analizez-windows-x86_64.exe` – portable App ohne Konsolenfenster.
             - `analizez-windows-x86_64-console.exe` – gleiche App mit Konsole.
-            - `analizez-handbuch.pdf` – Handbuch für die Auswertung, elf Seiten.
+            - `analizez-handbuch.pdf` – Handbuch für die Auswertung, zwölf Seiten.
             - Kein Installer. SmartScreen kann beim ersten Start warnen.
 
             ### Bilder
 
-            ![Fenster hell](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/fenster-hell.png)
+            ![Hauptfenster hell](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/haupt-hell.png)
 
-            ![Fenster dunkel](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/fenster-dunkel.png)
+            ![Hauptfenster dunkel](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/haupt-dunkel.png)
 
-            ![Startassistent Schritt 1](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/assistent-1.png)
+            ![Onboarding](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/onboarding.png)
 
-            ![Startassistent Schritt 4](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/assistent-2.png)
+            ![Auswertung mit vier Karten](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/auswertung.png)
 
             ![Prüfliste](https://github.com/Meralchen/analizez/releases/download/v${{ steps.version.outputs.version }}/pruefliste.png)
 
@@ -208,23 +219,16 @@ jobs:
 
             - Die Windows-Dateien sind nicht signiert. SmartScreen bleibt ein Hinweis.
             - Die Beispielbilder prüfen die Rechnung, nicht die Biologie.
-            - Der Fiji-Abgleich zeigt die Abweichung. Er behauptet keine identische Segmentierung.
+            - Der Fiji-Abgleich zeigt die Abweichung. Er behauptet keine identische
+              Segmentierung.
           files: |
             dist/analizez-windows-x86_64.exe
             dist/analizez-windows-x86_64-console.exe
             dist/analizez-handbuch.pdf
-            dist/objekttabelle.png
-            dist/kanalansicht.png
-            dist/sprachschalter.png
-            dist/beispiel.png
-            dist/schwellen.png
-            dist/kolokalisation.png
-            dist/hilfe.png
-            dist/dunkel.png
-            dist/fenster-hell.png
-            dist/fenster-dunkel.png
-            dist/assistent-1.png
-            dist/assistent-2.png
+            dist/haupt-hell.png
+            dist/haupt-dunkel.png
+            dist/onboarding.png
+            dist/auswertung.png
             dist/pruefliste.png
           fail_on_unmatched_files: true
           draft: false

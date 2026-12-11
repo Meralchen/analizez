@@ -35,15 +35,19 @@ fn german(params: &Params, scale_um_per_px: Option<f32>, count: usize) -> String
         Channel::Green => "Grünkanal",
         Channel::Blue => "Blaukanal",
     };
+    let method = params.threshold_method.label();
     let mut text = format!(
         "Die Bilder wurden mit analizez (Alpha) ausgewertet. Grundlage war der {channel} bei einem Maßstab von {scale}. \
-         Nach einer Otsu-Schwellenwertbestimmung wurden {polarity} segmentiert",
+         Nach einer {method}-Schwellenwertbestimmung wurden {polarity} segmentiert",
     );
     if params.flatten {
-        text.push_str(", nach Ausgleich des unruhigen Hintergrunds");
+        text.push_str(", nach Ausgleich des unruhigen Hintergrunds mit einem großen Gauß-Filter");
     }
     if params.split {
-        text.push_str(" und zusammenhängende Objekte mit einer Wasserscheide getrennt");
+        text.push_str(&format!(
+            " und zusammenhängende Objekte mit einer Wasserscheide getrennt (Trennschärfe {:.2})",
+            params.split_sensitivity.clamp(0.0, 1.0)
+        ));
     }
     text.push_str(&format!(
         ". Gemessen wurden Fläche, äquivalenter Durchmesser, Feret-Durchmesser, Umfang, Rundheit und Solidität. \
@@ -84,15 +88,19 @@ fn english(params: &Params, scale_um_per_px: Option<f32>, count: usize) -> Strin
         Channel::Green => "green channel",
         Channel::Blue => "blue channel",
     };
+    let method = params.threshold_method.label();
     let mut text = format!(
         "The images were analysed with analizez (Alpha). The basis was the {channel} at a scale of {scale}. \
-         After Otsu thresholding, {polarity} were segmented",
+         After {method} thresholding, {polarity} were segmented",
     );
     if params.flatten {
-        text.push_str(", after correction of the uneven background");
+        text.push_str(", after correction of the uneven background with a large Gaussian filter");
     }
     if params.split {
-        text.push_str(" and connected objects were separated by a watershed");
+        text.push_str(&format!(
+            " and connected objects were separated by a watershed (split sensitivity {:.2})",
+            params.split_sensitivity.clamp(0.0, 1.0)
+        ));
     }
     text.push_str(&format!(
         ". Area, equivalent diameter, Feret diameter, perimeter, roundness and solidity were measured. \

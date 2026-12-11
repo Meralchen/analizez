@@ -197,6 +197,7 @@ mod tests {
             integrated_intensity: area * 100.0,
             border: false,
             estimated: false,
+            neighbor_contact: false,
             group: 0,
         }
     }
