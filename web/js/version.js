@@ -1,1 +1,1 @@
-window.ANALIZEZ_VERSION = "0.p";
+window.ANALIZEZ_VERSION = "0.r2";
